@@ -144,7 +144,7 @@ const SectionDetail = () => {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-gradient-to-b from-blue-50 to-white">
+    <div className="course-section-page flex min-h-screen flex-col bg-[#f5f8fb]">
       <Head>
         <title>{section.name} - {course.name} - 日语学习网站</title>
         <meta name="description" content={section.name} />
@@ -156,7 +156,7 @@ const SectionDetail = () => {
         <section className="w-full pt-20 pb-12 md:pt-24 md:pb-16">
           <div className="container max-w-6xl">
             {/* 面包屑导航 */}
-            <div className="mb-6">
+            <div className="course-page-breadcrumb mb-6">
               <nav className="flex" aria-label="Breadcrumb">
                 <ol className="inline-flex items-center space-x-1 md:space-x-3">
                   <li className="inline-flex items-center">
@@ -184,7 +184,7 @@ const SectionDetail = () => {
             
             {/* 小节内容 */}
             <div className="course-content-stage">
-            <div className="course-content-shell">
+            <div className={`course-content-shell course-content-shell--${section.content_type || section.contentType || 'article'}`}>
               {section.content && (!section.content_type || section.content_type === 'article') && (
                 <div className="course-reading-content mb-8">
                   {renderContent(section.content)}
@@ -192,10 +192,14 @@ const SectionDetail = () => {
               )}
 
               {['conversation', 'reading'].includes(section.content_type || section.contentType) && section.content && (
-                <div className="course-annotated-surface mb-8">
+                <div className={`course-annotated-surface course-annotated-surface--${section.content_type || section.contentType} mb-8`}>
                   <div
                     className="course-annotated-content"
-                    dangerouslySetInnerHTML={{ __html: renderAnnotatedTextToHtml(section.content) }}
+                    dangerouslySetInnerHTML={{
+                      __html: renderAnnotatedTextToHtml(section.content, {
+                        firstLineAsTitle: (section.content_type || section.contentType) === 'reading',
+                      }),
+                    }}
                   />
                 </div>
               )}
@@ -275,10 +279,12 @@ const SectionDetail = () => {
               )}
               </div>
 
-              {/* 操作按钮 */}
               <div className="course-content-actions">
-                <a href={`/course/${id}`} className="bg-gray-500 hover:bg-gray-600 text-white px-5 py-2.5 rounded-lg transition-colors font-medium">
-                  返回课程
+                <a href={`/course/${id}`} className="course-back-link">
+                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M11.75 4.75 6.5 10l5.25 5.25" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>返回课程</span>
                 </a>
               </div>
             </div>
@@ -288,6 +294,7 @@ const SectionDetail = () => {
       
       <Footer />
       <style jsx global>{`
+        .course-page-breadcrumb,
         .course-content-stage {
           width: 100%;
           max-width: 72rem;
@@ -301,17 +308,50 @@ const SectionDetail = () => {
           display: flex;
           justify-content: flex-start;
         }
+        .course-content-shell--reading,
+        .course-content-shell--article {
+          max-width: 68rem;
+          margin: 0 auto 1.25rem;
+        }
+        .course-content-shell--reading + .course-content-actions,
+        .course-content-shell--article + .course-content-actions {
+          max-width: 68rem;
+          margin-right: auto;
+          margin-left: auto;
+        }
+        .course-back-link {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.375rem;
+          padding: 0.25rem 0;
+          color: #526779;
+          font-size: 0.9375rem;
+          font-weight: 600;
+          transition: color 160ms ease, transform 160ms ease;
+        }
+        .course-back-link svg {
+          width: 1.125rem;
+          height: 1.125rem;
+        }
+        .course-back-link:hover {
+          color: #2d7fae;
+          transform: translateX(-2px);
+        }
+        .course-back-link:focus-visible {
+          outline: 2px solid #5badd9;
+          outline-offset: 4px;
+        }
         .course-reading-content {
           box-sizing: border-box;
           width: 100%;
-          min-height: clamp(22rem, calc(100vh - 17rem), 38rem);
-          padding: 2rem;
+          margin: 0 auto 1.5rem;
+          padding: 2.25rem 2.5rem 2.5rem;
           background: #ffffff;
-          border: 1px solid #dbe7f0;
+          border: 1px solid #e2e8f0;
           border-radius: 0.5rem;
           color: #334155;
           font-size: 1rem;
-          line-height: 1.9;
+          line-height: 2;
         }
         .course-reading-content > div,
         .course-reading-content p,
@@ -325,29 +365,56 @@ const SectionDetail = () => {
           color: #1e293b;
           font-weight: 700;
           line-height: 1.35;
-          margin: 0 0 1.25rem;
+          margin: 0 0 1.5rem;
         }
-        .course-reading-content h1 { font-size: 1.5rem !important; }
+        .course-reading-content h1 {
+          padding-bottom: 1rem;
+          border-bottom: 1px solid #e2e8f0;
+          font-size: 1.625rem !important;
+        }
         .course-reading-content h2 { font-size: 1.25rem !important; }
         .course-reading-content h3 { font-size: 1.125rem !important; }
+        .course-reading-content h1 + p {
+          margin-top: 0 !important;
+        }
+        .course-reading-content p {
+          margin: 0 0 1.25rem !important;
+        }
         .course-annotated-surface {
           box-sizing: border-box;
           width: 100%;
-          min-height: clamp(22rem, calc(100vh - 17rem), 38rem);
-          padding: 2rem;
+          padding: 2rem 2.25rem;
           background: #ffffff;
           border: 1px solid #dbe7f0;
           border-radius: 0.5rem;
         }
+        .course-annotated-surface--reading {
+          padding: 3rem 3.75rem 3.25rem;
+          border-color: #dce7ef;
+          border-top: 3px solid #8ebfda;
+          box-shadow: 0 1px 2px rgba(65, 92, 112, 0.05);
+        }
         .course-annotated-content {
           color: #334155;
-          font-size: 1.125rem;
+          font-size: 1.375rem;
           font-weight: 400;
-          line-height: 1.9;
+          line-height: 2.05;
           letter-spacing: 0;
         }
         .course-annotated-content p {
           margin: 0 0 1rem;
+        }
+        .course-annotated-content .course-reading-title {
+          margin: 0 0 2rem;
+          padding-bottom: 1.125rem;
+          border-bottom: 1px solid #e2e8f0;
+          color: #1e293b;
+          font-size: 1.875rem;
+          font-weight: 700;
+          line-height: 1.4;
+        }
+        .course-annotated-content .course-reading-title .course-section-emphasis {
+          color: inherit;
         }
         .course-dialogue-line {
           display: grid;
@@ -373,9 +440,11 @@ const SectionDetail = () => {
           ruby-align: center;
         }
         .course-annotated-content rt {
-          font-size: 0.34em;
-          letter-spacing: 0.12em;
-          color: #334155;
+          font-size: 0.48em;
+          font-weight: 500;
+          letter-spacing: 0;
+          line-height: 1;
+          color: #526779;
         }
         .course-section-emphasis {
           color: #2b8fc5;
@@ -387,15 +456,26 @@ const SectionDetail = () => {
           }
           .course-annotated-surface {
             padding: 1.125rem;
-            min-height: 22rem;
+          }
+          .course-annotated-surface--reading {
+            padding: 1.5rem 1.25rem 1.75rem;
+            border-top-width: 2px;
           }
           .course-reading-content {
-            min-height: 22rem;
             padding: 1.125rem;
+            line-height: 1.9;
           }
           .course-annotated-content {
-            font-size: 1rem;
-            line-height: 1.85;
+            font-size: 1.0625rem;
+            line-height: 1.95;
+          }
+          .course-annotated-content .course-reading-title {
+            margin-bottom: 1.25rem;
+            padding-bottom: 0.875rem;
+            font-size: 1.25rem;
+          }
+          .course-annotated-content rt {
+            font-size: 0.55em;
           }
           .course-dialogue-line {
             grid-template-columns: 1.9em 0.7em minmax(0, 1fr);
