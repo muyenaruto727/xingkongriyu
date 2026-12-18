@@ -100,6 +100,7 @@ async function handler(req, res) {
           level: row.level,
           japaneseMeaning: row.japanese_meaning,
           chineseMeaning: row.chinese_meaning,
+            chineseBriefMeaning: row.chineseBriefMeaning || '',
           continuation: row.continuation,
           attentionPoints: row.attention_points,
           translationExercises: row.translation_exercises || [],
@@ -131,7 +132,7 @@ async function handler(req, res) {
 
     case 'POST':
       try {
-        const { batch, grammarPoint, level, japaneseMeaning, chineseMeaning, continuation, attentionPoints, translationExercises, referenceAnswers, examples, textbook, lesson, relatedGrammars } = req.body;
+        const { batch, grammarPoint, level, japaneseMeaning, chineseMeaning, chineseBriefMeaning, continuation, attentionPoints, translationExercises, referenceAnswers, examples, textbook, lesson, relatedGrammars } = req.body;
         const isDuplicateGrammar = async (item) => {
           const duplicateResult = await pool.query(
             'SELECT id FROM grammar WHERE grammar_point = $1 AND level = $2 LIMIT 1',
@@ -148,10 +149,10 @@ async function handler(req, res) {
               continue;
             }
             const result = await pool.query(
-              `INSERT INTO grammar (grammar_point, level, japanese_meaning, chinese_meaning, continuation, attention_points, translation_exercises, reference_answers, examples, textbook, lesson, related_grammars)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+              `INSERT INTO grammar (grammar_point, level, japanese_meaning, chinese_meaning, continuation, attention_points, translation_exercises, reference_answers, examples, textbook, lesson, related_grammars, "chineseBriefMeaning")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                RETURNING *`,
-              [item.grammarPoint, item.level, item.japaneseMeaning || '', item.chineseMeaning || '', item.continuation || '', item.attentionPoints || '', item.translationExercises || [], item.referenceAnswers || [], item.examples || [], serializeCommaList(item.textbook ?? item.textbooks), serializeCommaList(item.lesson ?? item.lessons), JSON.stringify(normalizeRelatedGrammars(item.relatedGrammars || item.related_grammars))]
+              [item.grammarPoint, item.level, item.japaneseMeaning || '', item.chineseMeaning || '', item.continuation || '', item.attentionPoints || '', item.translationExercises || [], item.referenceAnswers || [], item.examples || [], serializeCommaList(item.textbook ?? item.textbooks), serializeCommaList(item.lesson ?? item.lessons), JSON.stringify(normalizeRelatedGrammars(item.relatedGrammars || item.related_grammars)), String(item.chineseBriefMeaning || '').trim()]
             );
             results.push(result.rows[0]);
           }
@@ -162,10 +163,10 @@ async function handler(req, res) {
           }
           // 处理单个语法添加
           const result = await pool.query(
-            `INSERT INTO grammar (grammar_point, level, japanese_meaning, chinese_meaning, continuation, attention_points, translation_exercises, reference_answers, examples, textbook, lesson, related_grammars)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            `INSERT INTO grammar (grammar_point, level, japanese_meaning, chinese_meaning, continuation, attention_points, translation_exercises, reference_answers, examples, textbook, lesson, related_grammars, "chineseBriefMeaning")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
              RETURNING *`,
-            [grammarPoint, level, japaneseMeaning || '', chineseMeaning || '', continuation || '', attentionPoints || '', translationExercises || [], referenceAnswers || [], examples || [], serializeCommaList(textbook), serializeCommaList(lesson), JSON.stringify(normalizeRelatedGrammars(relatedGrammars))]
+            [grammarPoint, level, japaneseMeaning || '', chineseMeaning || '', continuation || '', attentionPoints || '', translationExercises || [], referenceAnswers || [], examples || [], serializeCommaList(textbook), serializeCommaList(lesson), JSON.stringify(normalizeRelatedGrammars(relatedGrammars)), String(chineseBriefMeaning || '').trim()]
           );
           
           const row = result.rows[0];
@@ -175,6 +176,7 @@ async function handler(req, res) {
             level: row.level,
             japaneseMeaning: row.japanese_meaning,
             chineseMeaning: row.chinese_meaning,
+            chineseBriefMeaning: row.chineseBriefMeaning || '',
             continuation: row.continuation,
             attentionPoints: row.attention_points,
             translationExercises: row.translation_exercises || [],
@@ -194,17 +196,17 @@ async function handler(req, res) {
     case 'PUT':
       try {
         const { id } = req.query;
-        const { grammarPoint, level, japaneseMeaning, chineseMeaning, continuation, attentionPoints, translationExercises, referenceAnswers, examples, textbook, lesson, relatedGrammars } = req.body;
+        const { grammarPoint, level, japaneseMeaning, chineseMeaning, chineseBriefMeaning, continuation, attentionPoints, translationExercises, referenceAnswers, examples, textbook, lesson, relatedGrammars } = req.body;
         
         const result = await pool.query(
           `UPDATE grammar 
            SET grammar_point = $1, level = $2, japanese_meaning = $3, chinese_meaning = $4, 
                continuation = $5, attention_points = $6, translation_exercises = $7, 
                reference_answers = $8, examples = $9, textbook = $10, lesson = $11,
-               related_grammars = $12, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $13
+               related_grammars = $12, "chineseBriefMeaning" = $13, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $14
            RETURNING *`,
-          [grammarPoint, level, japaneseMeaning || '', chineseMeaning || '', continuation || '', attentionPoints || '', translationExercises || [], referenceAnswers || [], examples || [], serializeCommaList(textbook), serializeCommaList(lesson), JSON.stringify(normalizeRelatedGrammars(relatedGrammars)), id]
+          [grammarPoint, level, japaneseMeaning || '', chineseMeaning || '', continuation || '', attentionPoints || '', translationExercises || [], referenceAnswers || [], examples || [], serializeCommaList(textbook), serializeCommaList(lesson), JSON.stringify(normalizeRelatedGrammars(relatedGrammars)), String(chineseBriefMeaning || '').trim(), id]
         );
         
         const row = result.rows[0];
@@ -214,6 +216,7 @@ async function handler(req, res) {
           level: row.level,
           japaneseMeaning: row.japanese_meaning,
           chineseMeaning: row.chinese_meaning,
+            chineseBriefMeaning: row.chineseBriefMeaning || '',
           continuation: row.continuation,
           attentionPoints: row.attention_points,
           translationExercises: row.translation_exercises || [],

@@ -3,13 +3,11 @@ import Head from 'next/head';
 import { useRouter } from 'next/router';
 import Navigation from '../../../../components/layout/Navigation';
 import Footer from '../../../../components/layout/Footer';
+import LinkedGrammarCard from '../../../../components/course/LinkedGrammarCard';
 import { api } from '../../../../lib/api';
 import { renderAnnotatedTextToHtml } from '../../../../lib/courseSectionContent';
 import { formatVocabularyField } from '../../../../lib/vocabularyOptions';
-import {
-  buildLinkedGrammarDetails,
-  buildLinkedVocabularyDetails,
-} from '../../../../lib/courseLinkedContent';
+import { buildLinkedVocabularyDetails } from '../../../../lib/courseLinkedContent';
 
 const renderContent = (html) => {
   if (!html) return null;
@@ -144,7 +142,7 @@ const SectionDetail = () => {
   }
 
   return (
-    <div className="course-section-page flex min-h-screen flex-col bg-[#f5f8fb]">
+    <div className={`course-section-page flex min-h-screen flex-col ${(section.content_type || section.contentType) === 'grammar' ? 'bg-white' : 'bg-[#f5f8fb]'}`}>
       <Head>
         <title>{section.name} - {course.name} - 日语学习网站</title>
         <meta name="description" content={section.name} />
@@ -156,7 +154,7 @@ const SectionDetail = () => {
         <section className="w-full pt-20 pb-12 md:pt-24 md:pb-16">
           <div className="container max-w-6xl">
             {/* 面包屑导航 */}
-            <div className="course-page-breadcrumb mb-6">
+            <div className={`course-page-breadcrumb mb-6 ${(section.content_type || section.contentType) === 'grammar' ? 'course-page-breadcrumb--grammar' : ''}`}>
               <nav className="flex" aria-label="Breadcrumb">
                 <ol className="inline-flex items-center space-x-1 md:space-x-3">
                   <li className="inline-flex items-center">
@@ -233,28 +231,10 @@ const SectionDetail = () => {
               )}
 
               {(section.content_type || section.contentType) === 'grammar' && (
-                <div className="mb-8 space-y-3">
-                  {linkedItems.map((item) => {
-                    const details = buildLinkedGrammarDetails(item);
-                    return (
-                    <div key={item.id} className="rounded-lg border border-gray-100 bg-gray-50 p-5">
-                      <div className="flex items-center justify-between gap-3">
-                        <h2 className="text-xl font-bold text-gray-900">{item.grammarPoint}</h2>
-                        <span className="rounded bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-600">{item.level}</span>
-                      </div>
-                      {(details.textbook || details.lesson) && <div className="mt-3 flex flex-wrap gap-2 text-xs text-gray-500"><span className="rounded bg-white px-2 py-1 ring-1 ring-gray-200">教材: {details.textbook || '-'}</span>{details.lesson && <span className="rounded bg-white px-2 py-1 ring-1 ring-gray-200">课程: {details.lesson}</span>}</div>}
-                      <div className="mt-4 grid gap-3 md:grid-cols-2">
-                        {details.japaneseMeaning && <div className="rounded-md bg-white p-3"><p className="text-xs font-medium text-gray-400">日文释义</p><p className="mt-1 text-gray-700">{details.japaneseMeaning}</p></div>}
-                        {details.chineseMeaning && <div className="rounded-md bg-white p-3"><p className="text-xs font-medium text-gray-400">中文释义</p><p className="mt-1 text-gray-700">{details.chineseMeaning}</p></div>}
-                        {details.continuation && <div className="rounded-md bg-white p-3 md:col-span-2"><p className="text-xs font-medium text-gray-400">接续方式</p><p className="mt-1 font-mono text-gray-700">{details.continuation}</p></div>}
-                        {details.attentionPoints && <div className="rounded-md bg-amber-50 p-3 md:col-span-2"><p className="text-xs font-medium text-amber-600">注意事项</p><p className="mt-1 text-gray-700">{details.attentionPoints}</p></div>}
-                      </div>
-                      {details.examples.length > 0 && <div className="mt-4"><p className="text-sm font-semibold text-gray-700">例句</p><ol className="mt-2 space-y-2">{details.examples.map((example, index) => <li key={`${item.id}-example-${index}`} className="rounded-md bg-white px-3 py-2 text-gray-700"><span className="mr-2 text-emerald-600">{index + 1}.</span>{example}</li>)}</ol></div>}
-                      {details.exercises.length > 0 && <div className="mt-4"><p className="text-sm font-semibold text-gray-700">翻译练习</p><ol className="mt-2 space-y-2">{details.exercises.map((exercise, index) => <li key={`${item.id}-exercise-${index}`} className="rounded-md bg-white px-3 py-2"><p className="text-gray-700"><span className="mr-2 text-emerald-600">{index + 1}.</span>{exercise.question}</p>{exercise.answer && <p className="mt-2 border-t border-gray-100 pt-2 text-sm text-emerald-700"><span className="mr-2 font-medium">参考答案:</span>{exercise.answer}</p>}</li>)}</ol></div>}
-                      {details.relatedGrammars.length > 0 && <div className="mt-4"><p className="text-sm font-semibold text-gray-700">关联语法</p><div className="mt-2 flex flex-wrap gap-2">{details.relatedGrammars.map((related) => <button key={`${item.id}-related-${related.id}`} type="button" onClick={() => router.push(`/grammar/${related.id}`)} className="rounded-md border border-violet-200 bg-violet-50 px-3 py-1.5 text-sm text-violet-700 hover:bg-violet-100">{related.grammar}</button>)}</div></div>}
-                    </div>
-                    );
-                  })}
+                <div className="mb-8">
+                  {linkedItems.map((item) => (
+                    <LinkedGrammarCard key={`${sectionId}-${item.id}`} item={item} />
+                  ))}
                   {linkedItems.length === 0 && <p className="text-gray-600">暂无关联语法</p>}
                 </div>
               )}
@@ -307,6 +287,13 @@ const SectionDetail = () => {
         .course-content-actions {
           display: flex;
           justify-content: flex-start;
+        }
+        .course-page-breadcrumb--grammar,
+        .course-content-shell--grammar,
+        .course-content-shell--grammar + .course-content-actions {
+          max-width: 56rem;
+          margin-right: auto;
+          margin-left: auto;
         }
         .course-content-shell--reading,
         .course-content-shell--article {

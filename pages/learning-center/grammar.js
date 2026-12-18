@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
 import { message } from 'antd';
@@ -17,7 +17,13 @@ const Grammar = () => {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState(null);
   const [grammarList, setGrammarList] = useState([]);
-  const [filteredGrammarList, setFilteredGrammarList] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const loadMoreRef = useRef(null);
+  const requestState = useRef({ generation: 0, loading: false });
   const [selectedLevel, setSelectedLevel] = useState('全部');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [favorites, setFavorites] = useState([]);
@@ -50,21 +56,69 @@ const Grammar = () => {
     } catch (error) { api.handleError('Failed to fetch favorites:', error); }
   };
 
-  const fetchGrammarList = async (params = {}) => {
+  const fetchGrammarPage = useCallback(async (nextPage, generation) => {
+    const state = requestState.current;
+    if (state.generation !== generation || state.loading) return;
+    state.loading = true;
+    setIsLoading(true);
+    setLoadError(false);
     try {
+      const params = { page: nextPage, limit: itemsPerPage };
+      if (selectedLevel !== '全部') params.level = selectedLevel;
+      if (searchKeyword.trim()) params.search = searchKeyword.trim();
       const response = await api.getGrammarList(params);
-      const data = response?.data || [];
-      setGrammarList(data);
-      setFilteredGrammarList(data.slice(0, itemsPerPage));
-    } catch (error) { api.handleError('Failed to fetch grammar:', error); }
-  };
+      if (requestState.current.generation !== generation) return;
+      const rows = response?.data || [];
+      const resultTotal = Number(response?.total) || 0;
+      setGrammarList(previous => {
+        const combined = nextPage === 1 ? rows : [...previous, ...rows];
+        return [...new Map(combined.map(item => [item.id, item])).values()];
+      });
+      setTotal(resultTotal);
+      setPage(nextPage);
+      setHasMore(rows.length > 0 && nextPage * itemsPerPage < resultTotal);
+    } catch (error) {
+      if (requestState.current.generation === generation) {
+        setLoadError(true);
+        api.handleError('获取语法列表失败:', error);
+      }
+    } finally {
+      if (requestState.current.generation === generation) {
+        state.loading = false;
+        setIsLoading(false);
+      }
+    }
+  }, [selectedLevel, searchKeyword]);
 
   useEffect(() => {
-    const params = {};
-    if (selectedLevel !== '全部') params.level = selectedLevel;
-    if (searchKeyword) params.search = searchKeyword;
-    fetchGrammarList(params);
-  }, [selectedLevel, searchKeyword]);
+    const generation = requestState.current.generation + 1;
+    requestState.current = { generation, loading: false };
+    setGrammarList([]);
+    setTotal(0);
+    setPage(0);
+    setHasMore(true);
+    setLoadError(false);
+    setIsLoading(true);
+    const timer = setTimeout(() => fetchGrammarPage(1, generation), 250);
+    return () => {
+      clearTimeout(timer);
+      requestState.current = { generation: generation + 1, loading: false };
+    };
+  }, [fetchGrammarPage]);
+
+  const loadMore = useCallback(() => {
+    fetchGrammarPage(page + 1, requestState.current.generation);
+  }, [fetchGrammarPage, page]);
+
+  useEffect(() => {
+    if (!hasMore || isLoading || loadError || page === 0 || !loadMoreRef.current
+      || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadMore();
+    }, { rootMargin: '0px 0px 200px 0px' });
+    observer.observe(loadMoreRef.current);
+    return () => observer.disconnect();
+  }, [hasMore, isLoading, loadError, loadMore, page]);
 
   const toggleFavorite = async (grammarId) => {
     if (!currentUser) { showToast('请先登录后再收藏', 'warning'); router.push('/login'); return; }
@@ -144,16 +198,16 @@ const Grammar = () => {
             {/* Result summary */}
             <div className="mb-6">
               <p className="text-sm text-gray-400">
-                共 <span className="font-semibold text-gray-600">{filteredGrammarList.length}</span> 个语法点
+                共 <span className="font-semibold text-gray-600">{isLoading && page === 0 ? '…' : total}</span> 个语法点
                 {selectedLevel !== '全部' && <span> · {selectedLevel} 级别</span>}
                 {searchKeyword && <span> · 搜索「{searchKeyword}」</span>}
               </p>
             </div>
 
             {/* Grammar cards */}
-            {filteredGrammarList.length > 0 ? (
+            {grammarList.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredGrammarList.map((grammar) => {
+                {grammarList.map((grammar) => {
                   const lc = levelConfig[grammar.level] || levelConfig['N5'];
                   return (
                     <div key={grammar.id}
@@ -197,7 +251,7 @@ const Grammar = () => {
                   );
                 })}
               </div>
-            ) : (
+            ) : isLoading || loadError ? null : (
               <div className="text-center py-20">
                 <div className="w-20 h-20 bg-gray-100 rounded-2xl flex items-center justify-center mx-auto mb-5">
                   <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" /><polyline points="14 2 14 8 20 8" /></svg>
@@ -206,6 +260,20 @@ const Grammar = () => {
                 <p className="text-gray-500 text-sm">请前往后台管理系统添加语法数据</p>
               </div>
             )}
+            <div ref={loadMoreRef} className="mt-8 flex min-h-16 flex-col items-center justify-center gap-3" aria-live="polite" aria-busy={isLoading}>
+              {isLoading ? (
+                <p className="text-sm text-purple-600">正在加载语法...</p>
+              ) : loadError ? (
+                <>
+                  <p className="text-sm text-gray-500">加载失败，请重试</p>
+                  <button type="button" onClick={loadMore} className="rounded-xl bg-purple-50 px-6 py-3 text-sm font-medium text-purple-700 hover:bg-purple-100">重新加载</button>
+                </>
+              ) : hasMore ? (
+                <button type="button" onClick={loadMore} className="rounded-xl bg-purple-50 px-6 py-3 text-sm font-medium text-purple-700 hover:bg-purple-100">加载更多</button>
+              ) : grammarList.length > 0 ? (
+                <p className="text-sm text-gray-400">已显示全部 {total} 个语法点</p>
+              ) : null}
+            </div>
           </div>
         </section>
       </main>

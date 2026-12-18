@@ -48,6 +48,7 @@ const GrammarManager = () => {
     level: 'N3',
     japaneseMeaning: '',
     chineseMeaning: '',
+    chineseBriefMeaning: '',
     continuation: '',
     attentionPoints: '',
     examples: [''],
@@ -356,6 +357,7 @@ const GrammarManager = () => {
       level: grammar.level || 'N3',
       japaneseMeaning: grammar.japaneseMeaning || '',
       chineseMeaning: grammar.chineseMeaning || '',
+      chineseBriefMeaning: grammar.chineseBriefMeaning || '',
       continuation: grammar.continuation || '',
       attentionPoints: grammar.attentionPoints || '',
       examples: grammar.examples || [''],
@@ -399,6 +401,7 @@ const GrammarManager = () => {
       level: 'N3',
       japaneseMeaning: '',
       chineseMeaning: '',
+    chineseBriefMeaning: '',
       continuation: '',
       attentionPoints: '',
       examples: [''],
@@ -457,97 +460,34 @@ const GrammarManager = () => {
             return;
           }
 
-          const existingKeys = new Set();
-          let dedupeAvailable = true;
-          try {
-            const existingGrammar = await api.getGrammarList({ limit: 10000 });
-            const existingRows = Array.isArray(existingGrammar)
-              ? existingGrammar
-              : existingGrammar.data || [];
-
-            existingRows.forEach((grammar) => {
-              if (grammar.grammarPoint && grammar.level) {
-                const key = `${grammar.grammarPoint}-${grammar.level}`;
-                existingKeys.add(key);
-              }
-            });
-          } catch (error) {
-            dedupeAvailable = false;
-            api.handleError('去重失败:', error);
+          // 后端统一检查数据库及本批次重复项，以实际返回的写入记录统计结果。
+          const importedRows = await api.importGrammar({ batch: filteredData });
+          if (!Array.isArray(importedRows)) {
+            throw new Error('导入结果格式错误，请刷新列表确认');
           }
-
-          if (dedupeAvailable) {
-            // 过滤掉与数据库中重复的语法
-            const uniqueData = filteredData.filter((item) => {
-              const key = `${item.grammarPoint}-${item.level}`;
-              return !existingKeys.has(key);
-            });
-            const duplicateInDatabaseCount = filteredData.length - uniqueData.length;
-
-            if (uniqueData.length === 0) {
-              Modal.info({
-                title: '批量导入结果',
-                content: (
-                  <div className="space-y-2">
-                    {buildGrammarImportSummary({
-                      totalCount,
-                      validCount: filteredData.length,
-                      duplicateInDatabaseCount,
-                      importedCount: 0,
-                    }).map((line) => (
-                      <p key={line} className="m-0">{line}</p>
-                    ))}
-                  </div>
-                ),
-                okText: '知道了',
-              });
-              setIsLoading(false);
-              return;
-            }
-
-            // 发送批量导入请求
-            await api.importGrammar({ batch: uniqueData });
-            Modal.success({
-              title: '批量导入完成',
-              content: (
-                <div className="space-y-2">
-                  {buildGrammarImportSummary({
-                    totalCount,
-                    validCount: filteredData.length,
-                    duplicateInDatabaseCount,
-                    importedCount: uniqueData.length,
-                  }).map((line) => (
-                    <p key={line} className="m-0">{line}</p>
-                  ))}
-                </div>
-              ),
-              okText: '知道了',
-            });
-          } else {
-            // 如果去重失败，仍然尝试导入数据
-            await api.importGrammar({ batch: filteredData });
-            Modal.success({
-              title: '批量导入完成',
-              content: (
-                <div className="space-y-2">
-                  {buildGrammarImportSummary({
-                    totalCount,
-                    validCount: filteredData.length,
-                    importedCount: filteredData.length,
-                    fallbackMode: true,
-                  }).map((line) => (
-                    <p key={line} className="m-0">{line}</p>
-                  ))}
-                </div>
-              ),
-              okText: '知道了',
-            });
-          }
+          const importedCount = importedRows.length;
+          const skippedCount = filteredData.length - importedCount;
+          const showResult = importedCount > 0 ? Modal.success : Modal.info;
+          showResult({
+            title: importedCount > 0 ? '批量导入完成' : '批量导入结果',
+            content: (
+              <div className="space-y-2">
+                {buildGrammarImportSummary({
+                  totalCount,
+                  validCount: filteredData.length,
+                  duplicateInDatabaseCount: skippedCount,
+                  importedCount,
+                }).map((line) => (
+                  <p key={line} className="m-0">{line}</p>
+                ))}
+              </div>
+            ),
+            okText: '知道了',
+          });
 
           await fetchGrammarList();
         } catch (error) {
-          api.handleError('文件解析失败:', error);
-          message.error('文件解析失败');
+          api.handleError('批量导入失败:', error);
         } finally {
           setIsLoading(false);
         }
@@ -945,6 +885,18 @@ const GrammarManager = () => {
             />
           </div>
 
+          <div className="mb-5">
+            <label htmlFor="grammar-chinese-brief-meaning" className="block text-sm font-medium text-dark mb-2">
+              中文简义
+            </label>
+            <Input
+              id="grammar-chinese-brief-meaning"
+              value={grammarForm.chineseBriefMeaning}
+              onChange={(e) => setGrammarForm((prev) => ({ ...prev, chineseBriefMeaning: e.target.value }))}
+              placeholder="例如：时而……时而……（选填）"
+            />
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-5">
             <div>
               <label className="block text-sm font-medium text-dark mb-2">
@@ -1305,7 +1257,7 @@ const GrammarManager = () => {
             </p>
             <p className="ant-upload-text">点击或拖拽文件到此区域上传</p>
             <p className="ant-upload-hint">
-              支持单个 JSON 或 CSV 文件上传。CSV 字段：grammarPoint, level, japaneseMeaning, chineseMeaning, continuation, attentionPoints, examples, translationExercises, referenceAnswers, textbooks, lessons, relatedGrammars。
+              支持单个 JSON 或 CSV 文件上传。CSV 字段：grammarPoint, level, japaneseMeaning, chineseMeaning, chineseBriefMeaning, continuation, attentionPoints, examples, translationExercises, referenceAnswers, textbooks, lessons, relatedGrammars。
             </p>
           </Dragger>
         </div>
