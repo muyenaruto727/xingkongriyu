@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api } from '../../lib/api';
-import { Input, Select, Upload, Modal, message } from 'antd';
+import { Cascader, Input, Select, Upload, Modal, message } from 'antd';
 import QuestionList from './QuestionManager/QuestionList';
-import QuestionForm from './QuestionManager/QuestionForm';
 import Pagination from '../common/Pagination';
 import Filter from './QuestionManager/Filter';
 import { QUESTION_TAG_OPTIONS, normalizeQuestionTagForType } from '../../lib/questionTags';
@@ -10,6 +9,13 @@ import {
   getPageSizeChangeState,
   getPaginationRequestParams,
 } from '../../lib/adminPagination';
+import {
+  buildTextbookCascaderOptions,
+  buildTextbookCascaderValue,
+  extractTextbookCascaderSelection,
+  splitCommaList,
+  formatTextbookCascaderDisplay,
+} from '../../lib/vocabTextbookCascader';
 
 const { Dragger } = Upload;
 
@@ -38,6 +44,7 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [total, setTotal] = useState(0);
+  const [textbooks, setTextbooks] = useState([]);
   
   // 筛选状态
   const [filterLevel, setFilterLevel] = useState(defaultLevel);
@@ -53,6 +60,9 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
     explanation: '',
     level: 'N3',
     is_real_exam: true,
+    real_exam_year: '',
+    textbooks: [],
+    lessons: [],
     category: '',
     tag: '',
     passage: '',
@@ -83,6 +93,16 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
     { id: 'reading', name: '読解', nameJp: 'どっかい' },
     { id: 'listening', name: '聴解', nameJp: 'ちょうかい' }
   ];
+  const textbookCascaderOptions = buildTextbookCascaderOptions(textbooks);
+
+  const fetchTextbooks = async () => {
+    try {
+      const data = await api.getTextbookList();
+      setTextbooks(Array.isArray(data) ? data : []);
+    } catch (error) {
+      api.handleError('获取教材列表失败:', error);
+    }
+  };
 
   // 类别选项配置
   const getCategoryOptions = (type, level) => {
@@ -124,6 +144,10 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
     fetchQuestions();
   }, [page, limit, filterLevel, filterType, filterId]);
 
+  useEffect(() => {
+    fetchTextbooks();
+  }, []);
+
   const fetchQuestions = async (pagination = {}) => {
     try {
       const params = {
@@ -163,15 +187,32 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
     }));
   };
 
+  const buildQuestionSubmitData = () => ({
+    ...questionForm,
+    real_exam_year: questionForm.is_real_exam ? Number(questionForm.real_exam_year) : null,
+    textbook: questionForm.is_real_exam ? '' : questionForm.textbooks.join(','),
+    lesson: questionForm.is_real_exam ? '' : questionForm.lessons.join(','),
+    tag: normalizeQuestionTagForType(questionForm.question_type, questionForm.tag),
+  });
+
+  const validateQuestionMetadata = () => {
+    if (!questionForm.is_real_exam) return true;
+
+    if (!/^\d{4}$/.test(String(questionForm.real_exam_year || ''))) {
+      message.error('请输入四位真题年份');
+      return false;
+    }
+
+    return true;
+  };
+
   const handleSubmitAdd = async (e) => {
     e.preventDefault();
     if (isLoading) return;
+    if (!validateQuestionMetadata()) return;
     setIsLoading(true);
     try {
-      let submitData = {
-        ...questionForm,
-        tag: normalizeQuestionTagForType(questionForm.question_type, questionForm.tag)
-      };
+      let submitData = buildQuestionSubmitData();
       if (questionForm.question_type === 'grammar' && questionForm.category === 'text_grammar') {
         submitData = {
           ...submitData,
@@ -194,12 +235,10 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
   const handleSubmitEdit = async (e) => {
     e.preventDefault();
     if (isLoading) return;
+    if (!validateQuestionMetadata()) return;
     setIsLoading(true);
     try {
-      let submitData = {
-        ...questionForm,
-        tag: normalizeQuestionTagForType(questionForm.question_type, questionForm.tag)
-      };
+      let submitData = buildQuestionSubmitData();
       if (questionForm.question_type === 'grammar' && questionForm.category === 'text_grammar') {
         submitData = {
           ...submitData,
@@ -289,6 +328,9 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
       explanation: question.explanation || '',
       level: question.level || 'N3',
       is_real_exam: question.is_real_exam !== undefined ? question.is_real_exam : true,
+      real_exam_year: question.real_exam_year || '',
+      textbooks: splitCommaList(question.textbook),
+      lessons: splitCommaList(question.lesson),
       category: question.category || '',
       tag: normalizeQuestionTagForType(question.question_type, question.tag),
       passage: question.passage || '',
@@ -329,6 +371,9 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
       explanation: '',
       level: 'N3',
       is_real_exam: true,
+      real_exam_year: '',
+      textbooks: [],
+      lessons: [],
       category: '',
       tag: '',
       passage: '',
@@ -369,6 +414,7 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
         "explanation": "题目解析",
         "level": "N3",
         "is_real_exam": true,
+        "real_exam_year": 2024,
         "category": "context",
         "tag": ""
       },
@@ -380,6 +426,7 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
         "explanation": "语法题解析",
         "level": "N2",
         "is_real_exam": true,
+        "real_exam_year": 2023,
         "category": "sentence_grammar_1",
         "tag": "敬语"
       }
@@ -729,6 +776,42 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
               <Select.Option value={false}>否</Select.Option>
             </Select>
           </div>
+
+          {questionForm.is_real_exam ? (
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-dark mb-2">真题年份 <span className="text-red-500">*</span></label>
+              <Input
+                name="real_exam_year"
+                value={questionForm.real_exam_year}
+                onChange={handleFormChange}
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="例如：2024"
+                required
+              />
+            </div>
+          ) : (
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-dark mb-2">关联教材</label>
+              <Cascader
+                options={textbookCascaderOptions}
+                value={buildTextbookCascaderValue(questionForm.textbooks, questionForm.lessons, textbooks)}
+                onChange={(values) => {
+                  const { textbooks: selectedTextbooks, lessons } = extractTextbookCascaderSelection(values);
+                  setQuestionForm((prev) => ({
+                    ...prev,
+                    textbooks: selectedTextbooks,
+                    lessons,
+                  }));
+                }}
+                placeholder="请选择教材和课程（可选）"
+                multiple
+                changeOnSelect
+                displayRender={formatTextbookCascaderDisplay}
+                style={{ width: '100%' }}
+              />
+            </div>
+          )}
 
           <div className="mb-4">
             <label className="block text-sm font-medium text-dark mb-2">类别 <span className="text-red-500">*</span></label>

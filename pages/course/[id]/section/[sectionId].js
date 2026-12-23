@@ -5,9 +5,34 @@ import Navigation from '../../../../components/layout/Navigation';
 import Footer from '../../../../components/layout/Footer';
 import LinkedGrammarCard from '../../../../components/course/LinkedGrammarCard';
 import { api } from '../../../../lib/api';
-import { renderAnnotatedTextToHtml } from '../../../../lib/courseSectionContent';
+import {
+  parseStructuredCourseContent,
+  renderCourseContentToHtml,
+} from '../../../../lib/courseSectionContent';
 import { formatVocabularyField } from '../../../../lib/vocabularyOptions';
 import { buildLinkedVocabularyDetails } from '../../../../lib/courseLinkedContent';
+
+function parseQuestionOptions(options) {
+  if (Array.isArray(options)) return options;
+
+  try {
+    const parsed = JSON.parse(options || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function formatQuestionAnswer(question) {
+  const options = parseQuestionOptions(question.options);
+  const answerIndex = Number.parseInt(question.correct_answer, 10);
+
+  if (Number.isInteger(answerIndex) && options[answerIndex] !== undefined) {
+    return `${String.fromCharCode(65 + answerIndex)}. ${options[answerIndex]}`;
+  }
+
+  return String(question.correct_answer || '未设置答案');
+}
 
 const renderContent = (html) => {
   if (!html) return null;
@@ -38,6 +63,7 @@ const SectionDetail = () => {
   const [section, setSection] = useState(null);
   const [course, setCourse] = useState(null);
   const [linkedItems, setLinkedItems] = useState([]);
+  const [revealedQuestionIds, setRevealedQuestionIds] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -69,6 +95,7 @@ const SectionDetail = () => {
           
           if (foundSection) {
             setSection(foundSection);
+            setRevealedQuestionIds([]);
             const contentType = foundSection.content_type || foundSection.contentType;
             if (contentType === 'vocabulary') {
               const response = await api.getVocabList({
@@ -79,6 +106,13 @@ const SectionDetail = () => {
               setLinkedItems(Array.isArray(response) ? response : response.data || []);
             } else if (contentType === 'grammar') {
               const response = await api.getGrammarList({
+                textbooks: foundSection.textbook || '',
+                lessons: foundSection.lesson || '',
+                limit: 100,
+              });
+              setLinkedItems(Array.isArray(response) ? response : response.data || []);
+            } else if (contentType === 'practice') {
+              const response = await api.getQuestionList({
                 textbooks: foundSection.textbook || '',
                 lessons: foundSection.lesson || '',
                 limit: 100,
@@ -141,8 +175,12 @@ const SectionDetail = () => {
     );
   }
 
+  const contentType = section.content_type || section.contentType;
+  const structuredContent = parseStructuredCourseContent(section.content);
+  const structuredLayout = structuredContent?.layout || '';
+
   return (
-    <div className={`course-section-page flex min-h-screen flex-col ${(section.content_type || section.contentType) === 'grammar' ? 'bg-white' : 'bg-[#f5f8fb]'}`}>
+    <div className={`course-section-page flex min-h-screen flex-col ${contentType === 'grammar' ? 'bg-white' : 'bg-[#f5f8fb]'}`}>
       <Head>
         <title>{section.name} - {course.name} - 日语学习网站</title>
         <meta name="description" content={section.name} />
@@ -154,7 +192,7 @@ const SectionDetail = () => {
         <section className="w-full pt-20 pb-12 md:pt-24 md:pb-16">
           <div className="container max-w-6xl">
             {/* 面包屑导航 */}
-            <div className={`course-page-breadcrumb mb-6 ${(section.content_type || section.contentType) === 'grammar' ? 'course-page-breadcrumb--grammar' : ''}`}>
+            <div className={`course-page-breadcrumb mb-6 ${contentType === 'grammar' ? 'course-page-breadcrumb--grammar' : ''}`}>
               <nav className="flex" aria-label="Breadcrumb">
                 <ol className="inline-flex items-center space-x-1 md:space-x-3">
                   <li className="inline-flex items-center">
@@ -182,20 +220,20 @@ const SectionDetail = () => {
             
             {/* 小节内容 */}
             <div className="course-content-stage">
-            <div className={`course-content-shell course-content-shell--${section.content_type || section.contentType || 'article'}`}>
+            <div className={`course-content-shell course-content-shell--${contentType || 'article'}`}>
               {section.content && (!section.content_type || section.content_type === 'article') && (
                 <div className="course-reading-content mb-8">
                   {renderContent(section.content)}
                 </div>
               )}
 
-              {['conversation', 'reading'].includes(section.content_type || section.contentType) && section.content && (
-                <div className={`course-annotated-surface course-annotated-surface--${section.content_type || section.contentType} mb-8`}>
+              {['conversation', 'reading', 'lesson'].includes(contentType) && section.content && (
+                <div className={`course-annotated-surface course-annotated-surface--${structuredLayout || contentType} mb-8`}>
                   <div
-                    className="course-annotated-content"
+                    className={`course-annotated-content ${structuredLayout ? `course-annotated-content--${structuredLayout}` : ''}`}
                     dangerouslySetInnerHTML={{
-                      __html: renderAnnotatedTextToHtml(section.content, {
-                        firstLineAsTitle: (section.content_type || section.contentType) === 'reading',
+                      __html: renderCourseContentToHtml(section.content, {
+                        firstLineAsTitle: contentType === 'reading',
                       }),
                     }}
                   />
@@ -239,6 +277,58 @@ const SectionDetail = () => {
                 </div>
               )}
 
+              {contentType === 'practice' && (
+                <div className="mb-8 space-y-4">
+                  {linkedItems.map((item, index) => {
+                    const options = parseQuestionOptions(item.options);
+                    const isAnswerRevealed = revealedQuestionIds.includes(item.id);
+
+                    return (
+                      <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className="flex items-start gap-3">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-200 bg-sky-50 text-sm font-semibold text-sky-700">
+                            {index + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            {item.passage && <p className="mb-3 whitespace-pre-wrap text-sm leading-7 text-slate-600">{item.passage}</p>}
+                            <p className="whitespace-pre-wrap text-base font-medium leading-7 text-slate-900">{item.question_text || item.question}</p>
+                            {options.length > 0 && (
+                              <ol className="mt-4 grid gap-2 md:grid-cols-2">
+                                {options.map((option, optionIndex) => (
+                                  <li key={`${item.id}-${optionIndex}`} className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-700">
+                                    <span className="mr-2 font-semibold text-slate-500">{String.fromCharCode(65 + optionIndex)}.</span>
+                                    {option}
+                                  </li>
+                                ))}
+                              </ol>
+                            )}
+                            <div className="mt-4 flex flex-wrap items-center gap-3">
+                              <button
+                                type="button"
+                                className="rounded border border-sky-300 bg-white px-3 py-1.5 text-sm font-medium text-sky-700 transition-colors hover:bg-sky-50"
+                                onClick={() => setRevealedQuestionIds((ids) => (
+                                  ids.includes(item.id) ? ids.filter((id) => id !== item.id) : [...ids, item.id]
+                                ))}
+                              >
+                                {isAnswerRevealed ? '收起答案' : '查看答案'}
+                              </button>
+                              {item.level && <span className="text-xs text-slate-500">{item.level}</span>}
+                            </div>
+                            {isAnswerRevealed && (
+                              <div className="mt-4 rounded border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm leading-6 text-slate-700">
+                                <p><span className="font-semibold text-emerald-800">答案：</span>{formatQuestionAnswer(item)}</p>
+                                {item.explanation && <p className="mt-2"><span className="font-semibold text-emerald-800">解析：</span>{item.explanation}</p>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                  {linkedItems.length === 0 && <p className="text-gray-600">暂无关联练习题</p>}
+                </div>
+              )}
+
               {(section.videoUrl || section.video_url) && (
                 <div className="mb-8">
                   <div className="aspect-w-16 aspect-h-9">
@@ -254,12 +344,12 @@ const SectionDetail = () => {
                 </div>
               )}
               
-              {!section.content && !section.videoUrl && !section.video_url && !['vocabulary', 'grammar'].includes(section.content_type || section.contentType) && (
+              {!section.content && !section.videoUrl && !section.video_url && !['vocabulary', 'grammar', 'practice'].includes(section.content_type || section.contentType) && (
                 <p className="text-gray-600 mb-8">暂无内容</p>
               )}
               </div>
 
-              <div className="course-content-actions">
+              <div className={`course-content-actions ${structuredLayout ? `course-content-actions--${structuredLayout}` : ''}`}>
                 <a href={`/course/${id}`} className="course-back-link">
                   <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
                     <path d="M11.75 4.75 6.5 10l5.25 5.25" strokeLinecap="round" strokeLinejoin="round" />
@@ -280,13 +370,28 @@ const SectionDetail = () => {
           max-width: 72rem;
           margin: 0 auto;
         }
+        .course-content-stage {
+          display: grid;
+          grid-template-rows: minmax(0, 1fr) auto;
+          min-height: calc(100vh - 15.5rem);
+        }
         .course-content-shell {
           width: 100%;
           margin-bottom: 1.25rem;
         }
-        .course-content-actions {
+        .course-content-shell--conversation,
+        .course-content-shell--lesson {
           display: flex;
-          justify-content: flex-start;
+          flex-direction: column;
+          justify-content: center;
+        }
+        .course-content-actions {
+          box-sizing: border-box;
+          width: 100%;
+          display: flex;
+          align-items: flex-end;
+          min-height: 3rem;
+          padding: 1rem 0 0;
         }
         .course-page-breadcrumb--grammar,
         .course-content-shell--grammar,
@@ -305,6 +410,12 @@ const SectionDetail = () => {
           max-width: 68rem;
           margin-right: auto;
           margin-left: auto;
+        }
+        .course-content-actions--patterns,
+        .course-content-actions--examples {
+          max-width: 68rem;
+          margin-right: auto;
+          margin-left: 0;
         }
         .course-back-link {
           display: inline-flex;
@@ -381,6 +492,16 @@ const SectionDetail = () => {
           border-top: 3px solid #8ebfda;
           box-shadow: 0 1px 2px rgba(65, 92, 112, 0.05);
         }
+        .course-annotated-surface--patterns,
+        .course-annotated-surface--examples {
+          max-width: 68rem;
+          padding: 0;
+          background: transparent;
+          border: 0;
+        }
+        .course-annotated-surface--patterns {
+          max-width: 68rem;
+        }
         .course-annotated-content {
           color: #334155;
           font-size: 1.375rem;
@@ -390,6 +511,136 @@ const SectionDetail = () => {
         }
         .course-annotated-content p {
           margin: 0 0 1rem;
+        }
+        .course-learning-layout {
+          display: grid;
+          gap: 1rem;
+        }
+        .course-learning-layout--patterns {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 1rem;
+        }
+        .course-learning-layout--patterns .course-learning-pattern {
+          display: grid;
+          grid-template-columns: 2.3rem minmax(0, 1fr);
+          gap: 0.9rem;
+          align-content: center;
+          min-height: 13.5rem;
+          padding: 1.5rem;
+          background: #ffffff;
+          border: 1px solid #d5e0ea;
+          border-top: 3px solid #7e9fba;
+          border-radius: 0.5rem;
+          box-shadow: 0 2px 6px rgba(43, 63, 82, 0.045);
+        }
+        .course-learning-layout--patterns .course-learning-pattern + .course-learning-pattern {
+          border-top: 3px solid #7e9fba;
+        }
+        .course-learning-title {
+          margin: 0 auto 0.5rem;
+          padding: 0 1rem 0.9rem;
+          border-bottom: 1px solid #dce8ef;
+          color: #1f3a4c;
+          font-size: 1.75rem;
+          font-weight: 700;
+          line-height: 1.45;
+          text-align: center;
+        }
+        .course-learning-block {
+          box-sizing: border-box;
+          background: #ffffff;
+          border: 1px solid #d5dee8;
+          border-radius: 0.5rem;
+          box-shadow: 0 1px 2px rgba(43, 63, 82, 0.05);
+        }
+        .course-learning-pattern {
+          display: grid;
+          grid-template-columns: 2.25rem minmax(0, 1fr);
+          gap: 0.75rem;
+          align-items: start;
+          padding: 1rem 1.5rem;
+          background: transparent;
+          border: 0;
+          border-radius: 0;
+          box-shadow: none;
+        }
+        .course-learning-index {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          align-self: start;
+          min-width: 2rem;
+          height: 2rem;
+          margin-top: 0.15rem;
+          background: #eef4f8;
+          border: 1px solid #bbcedc;
+          border-radius: 0.25rem;
+          color: #426581;
+          font-size: 0.875rem;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+        }
+        .course-learning-pattern-text,
+        .course-learning-example-prompt,
+        .course-learning-example-answer,
+        .course-learning-reading-paragraph,
+        .course-learning-dialogue-narration {
+          margin: 0 !important;
+        }
+        .course-learning-example {
+          overflow: hidden;
+        }
+        .course-learning-example-question {
+          display: grid;
+          grid-template-columns: 2.4rem minmax(0, 1fr);
+          gap: 0.85rem;
+          align-items: start;
+          padding: 1.2rem 1.5rem 1.1rem;
+          background: #f5f8fb;
+          border-bottom: 1px solid #dbe4ed;
+          border-left: 4px solid #6c89a4;
+        }
+        .course-learning-example-index {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-width: 2.15rem;
+          height: 2.15rem;
+          margin-top: 0.1rem;
+          background: #ffffff;
+          border: 1px solid #afc1d1;
+          border-radius: 0.25rem;
+          color: #45647e;
+          font-size: 0.875rem;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+        }
+        .course-learning-example-prompt {
+          padding: 0;
+          color: #263e53;
+          font-weight: 600;
+        }
+        .course-learning-example-answer {
+          padding: 1.15rem 1.5rem 1.3rem;
+          background: #ffffff;
+          color: #42566a;
+        }
+        .course-learning-layout--reading {
+          gap: 1.5rem;
+        }
+        .course-learning-layout--reading .course-learning-reading-paragraph {
+          margin-bottom: 0 !important;
+        }
+        .course-annotated-content .course-text-center {
+          text-align: center;
+        }
+        .course-annotated-content strong {
+          color: inherit;
+          font-weight: 700;
+        }
+        .course-annotated-content .course-section-colored-text {
+          color: var(--course-section-color);
+          font-weight: 700;
         }
         .course-annotated-content .course-reading-title {
           margin: 0 0 2rem;
@@ -405,7 +656,7 @@ const SectionDetail = () => {
         }
         .course-dialogue-line {
           display: grid;
-          grid-template-columns: 2.25em 0.7em minmax(0, 1fr);
+          grid-template-columns: 5em 0.7em minmax(0, 1fr);
           column-gap: 0.12em;
           align-items: start;
           margin: 0 0 1.2rem;
@@ -424,7 +675,9 @@ const SectionDetail = () => {
           min-width: 0;
         }
         .course-annotated-content ruby {
+          ruby-position: over;
           ruby-align: center;
+          white-space: nowrap;
         }
         .course-annotated-content rt {
           font-size: 0.48em;
@@ -434,9 +687,13 @@ const SectionDetail = () => {
           color: #526779;
         }
         .course-section-emphasis {
-          color: #2b8fc5;
+          color: #276a9d;
+          font-weight: 600;
         }
         @media (max-width: 640px) {
+          .course-content-stage {
+            min-height: calc(100svh - 12.5rem);
+          }
           .course-reading-content {
             font-size: 1rem;
             line-height: 1.8;
@@ -447,6 +704,11 @@ const SectionDetail = () => {
           .course-annotated-surface--reading {
             padding: 1.5rem 1.25rem 1.75rem;
             border-top-width: 2px;
+          }
+          .course-annotated-surface--patterns,
+          .course-annotated-surface--examples {
+            max-width: none;
+            padding: 0;
           }
           .course-reading-content {
             padding: 1.125rem;
@@ -464,8 +726,50 @@ const SectionDetail = () => {
           .course-annotated-content rt {
             font-size: 0.55em;
           }
+          .course-learning-layout {
+            gap: 0.75rem;
+          }
+          .course-learning-layout--patterns {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0.75rem;
+          }
+          .course-learning-title {
+            margin-bottom: 0.25rem;
+            padding-bottom: 0.75rem;
+            font-size: 1.35rem;
+          }
+          .course-learning-pattern {
+            grid-template-columns: 1.9rem minmax(0, 1fr);
+            gap: 0.5rem;
+            padding: 0.875rem 1rem;
+          }
+          .course-learning-layout--patterns .course-learning-pattern {
+            grid-column: auto;
+            min-height: 0;
+            padding: 1.15rem 1rem;
+          }
+          .course-learning-layout--patterns .course-learning-pattern {
+            grid-template-columns: 2rem minmax(0, 1fr);
+            gap: 0.65rem;
+          }
+          .course-learning-example-prompt {
+            padding: 0;
+          }
+          .course-learning-example-question {
+            grid-template-columns: 2rem minmax(0, 1fr);
+            gap: 0.65rem;
+            padding: 1rem;
+          }
+          .course-learning-example-index {
+            min-width: 1.8rem;
+            height: 1.8rem;
+            font-size: 0.75rem;
+          }
+          .course-learning-example-answer {
+            padding: 0.9rem 1rem 1rem;
+          }
           .course-dialogue-line {
-            grid-template-columns: 1.9em 0.7em minmax(0, 1fr);
+            grid-template-columns: 5em 0.7em minmax(0, 1fr);
             margin-bottom: 1rem;
           }
         }
