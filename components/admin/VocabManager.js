@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
 import { logError } from '../../utils.js';
 import {
@@ -9,7 +9,6 @@ import {
   Pagination,
   Upload,
   Modal,
-  Collapse,
 } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
 import PaginationTable from '../common/PaginationTable';
@@ -53,6 +52,8 @@ const VocabManager = () => {
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [currentEditId, setCurrentEditId] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const importInFlightRef = useRef(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [totalItems, setTotalItems] = useState(0);
@@ -454,7 +455,26 @@ const VocabManager = () => {
 
   // 通用的批量导入函数
   const handleBatchImportFromFile = async (file, inputElement = null) => {
-    setIsLoading(true);
+    if (importInFlightRef.current) {
+      message.warning('批量导入正在进行，请等待完成');
+      return;
+    }
+
+    importInFlightRef.current = true;
+    setIsImporting(true);
+    message.loading({
+      key: 'vocabulary-batch-import',
+      content: '正在读取并导入词汇，请勿重复上传',
+      duration: 0,
+    });
+
+    const finishImport = () => {
+      importInFlightRef.current = false;
+      setIsImporting(false);
+      message.destroy('vocabulary-batch-import');
+      if (inputElement) inputElement.value = '';
+    };
+
     try {
       const reader = new FileReader();
       reader.onload = async (event) => {
@@ -470,16 +490,12 @@ const VocabManager = () => {
             data = parseVocabularyCsv(content, true);
           } else {
             message.error('不支持的文件格式，请上传 JSON 或 CSV 文件');
-            setIsLoading(false);
-            if (inputElement) inputElement.value = '';
             return;
           }
 
           // 验证数据格式
           if (!Array.isArray(data)) {
             message.error('文件内容格式错误');
-            setIsLoading(false);
-            if (inputElement) inputElement.value = '';
             return;
           }
 
@@ -500,165 +516,76 @@ const VocabManager = () => {
               content: <div style={{ maxHeight: 400, overflowY: 'auto' }}><p>没有有效的数据可导入，成功导入：0 条</p>{invalidItems.map(({ item, index }) => <p key={index}>第 {index} {positionLabel}：日文为空；{item.chinese || '无中文释义'}</p>)}</div>,
               okText: '知道了',
             });
-            setIsLoading(false);
-            if (inputElement) inputElement.value = '';
             return;
           }
 
           // 仅当日文、发音、中文释义和标签均相同时，才视为重复词汇。
           const seen = new Set();
-          const duplicateGroups = new Map();
           const validDataCount = filteredData.length;
-          filteredData = filteredData.filter((item, index) => {
+          filteredData = filteredData.filter((item) => {
             const key = buildVocabularyDuplicateKey(item);
             if (seen.has(key)) {
-              const group = duplicateGroups.get(key) || [];
-              group.push({ item, index: sourceIndices.get(item) });
-              duplicateGroups.set(key, group);
               return false;
             }
             seen.add(key);
-            duplicateGroups.set(key, [{ item, index: sourceIndices.get(item) }]);
             return true;
           });
           const duplicateInFileCount = validDataCount - filteredData.length;
 
           if (filteredData.length === 0) {
             message.error('没有有效的数据可导入');
-            setIsLoading(false);
-            if (inputElement) inputElement.value = '';
             return;
           }
 
-            const existingKeys = new Set();
-            let dedupeAvailable = true;
-            try {
-              const existingVocab = await api.getVocabList({ limit: 10000 });
-              const existingRows = Array.isArray(existingVocab)
-                ? existingVocab
-                : existingVocab.data || [];
-
-              existingRows.forEach((vocab) => {
-                if (vocab.japanese) {
-                  const key = buildVocabularyDuplicateKey(vocab);
-                  existingKeys.add(key);
-                }
-              });
-            } catch (error) {
-              dedupeAvailable = false;
-              logError(error, 'Batch Import Deduplication');
-            }
-
-            let databaseDuplicates = [];
-            const renderImportDetails = () => (
-              <Collapse size="small" style={{ maxHeight: 400, overflowY: 'auto' }} items={[
-                ...(invalidItems.length ? [{ key: 'invalid', label: `无效数据（${invalidItems.length} 条）`, children: <div className="space-y-1">{invalidItems.map(({ index }) => <p key={index} className="m-0">第 {index} {positionLabel}：日文为空</p>)}</div> }] : []),
-                ...(duplicateInFileCount ? [{ key: 'file-duplicates', label: `文件内重复（${duplicateInFileCount} 条）`, children: <div className="space-y-2">{[...duplicateGroups.entries()].filter(([, rows]) => rows.length > 1).map(([key, rows]) => <div key={key}><div className="font-medium">{rows[0].item.japanese}｜{rows[0].item.pronunciation}</div>{rows.map(({ item, index }) => <p key={index} className="m-0 text-gray-600">第 {index} {positionLabel}：{item.chinese || '无中文释义'}</p>)}</div>)}</div> }] : []),
-                ...(dedupeAvailable && databaseDuplicates.length ? [{ key: 'database-duplicates', label: `数据库已存在（${databaseDuplicates.length} 条）`, children: <div className="space-y-1">{databaseDuplicates.map((item, index) => <p key={`${item.japanese}-${item.pronunciation}-${index}`} className="m-0">{item.japanese}｜{item.pronunciation}</p>)}</div> }] : []),
-              ]} />
-            );
-
-            if (dedupeAvailable) {
-              // 过滤掉与数据库中重复的词汇
-              const uniqueData = filteredData.filter((item) => {
-                const key = buildVocabularyDuplicateKey(item);
-              return !existingKeys.has(key);
-            });
-            const duplicateInDatabaseCount =
-              filteredData.length - uniqueData.length;
-            databaseDuplicates = filteredData
-              .filter((item) => existingKeys.has(buildVocabularyDuplicateKey(item)));
-
-            if (uniqueData.length === 0) {
-              Modal.info({
-                title: '批量导入结果',
-                content: (
-                  <div className="space-y-3">
-                    {buildVocabularyImportSummary({
-                      totalCount,
-                      validCount: validDataCount,
-                      duplicateInFileCount,
-                      duplicateInDatabaseCount,
-                      importedCount: 0,
-                    }).map((line) => (
-                      <p key={line} className="m-0">
-                        {line}
-                      </p>
-                    ))}
-                    {renderImportDetails()}
-                  </div>
-                ),
-                okText: '知道了',
-              });
-              setIsLoading(false);
-              if (inputElement) inputElement.value = '';
-              return;
-            }
-
-            // 发送批量导入请求
-            await api.importVocab({ batch: uniqueData });
-            Modal.success({
-              title: '批量导入完成',
-              content: (
-                <div className="space-y-3">
-                  {buildVocabularyImportSummary({
-                    totalCount,
-                    validCount: validDataCount,
-                    duplicateInFileCount,
-                    duplicateInDatabaseCount,
-                    importedCount: uniqueData.length,
-                  }).map((line) => (
-                    <p key={line} className="m-0">
-                      {line}
-                    </p>
-                  ))}
-                  {renderImportDetails()}
-                </div>
-              ),
-                okText: '知道了',
-              });
-            } else {
-              // 如果去重失败，仍然尝试导入数据
-              await api.importVocab({ batch: filteredData });
-              Modal.success({
-              title: '批量导入完成',
-              content: (
-                <div className="space-y-3">
-                  {buildVocabularyImportSummary({
-                    totalCount,
-                    validCount: validDataCount,
-                    duplicateInFileCount,
-                    importedCount: filteredData.length,
-                    fallbackMode: true,
-                }).map((line) => (
-                    <p key={line} className="m-0">
-                      {line}
-                    </p>
-                  ))}
-                  {renderImportDetails()}
-                </div>
-              ),
-              okText: '知道了',
-            });
+          // 数据库以原子唯一约束作最终去重判断，避免并发上传产生重复记录。
+          const importedRows = await api.importVocab({ batch: filteredData });
+          if (!Array.isArray(importedRows)) {
+            throw new Error('导入结果格式错误，请刷新列表确认');
           }
+          const importedCount = importedRows.length;
+          const duplicateInDatabaseCount = filteredData.length - importedCount;
+          const showResult = importedCount > 0 ? Modal.success : Modal.info;
+          showResult({
+            title: importedCount > 0 ? '批量导入完成' : '批量导入结果',
+            content: (
+              <div className="space-y-3">
+                {buildVocabularyImportSummary({
+                  totalCount,
+                  validCount: validDataCount,
+                  duplicateInFileCount,
+                  duplicateInDatabaseCount,
+                  importedCount,
+                }).map((line) => (
+                  <p key={line} className="m-0">{line}</p>
+                ))}
+                {invalidItems.length > 0 && (
+                  <p className="m-0 text-gray-600">无效数据：{invalidItems.length} 条（日文为空）</p>
+                )}
+                {duplicateInFileCount > 0 && (
+                  <p className="m-0 text-gray-600">文件内重复：{duplicateInFileCount} 条</p>
+                )}
+              </div>
+            ),
+            okText: '知道了',
+          });
 
           await fetchVocabList(true);
         } catch (error) {
           logError(error, 'Batch Import');
-          message.error('文件解析失败');
+          api.handleError('批量导入失败:', error);
         } finally {
-          setIsLoading(false);
-          // 重置文件输入
-          if (inputElement) inputElement.value = '';
+          finishImport();
         }
+      };
+      reader.onerror = () => {
+        message.error('文件读取失败，请重新选择文件');
+        finishImport();
       };
       reader.readAsText(file, 'UTF-8');
     } catch (error) {
       logError(error, 'Batch Import');
-      message.error('批量导入失败');
-      setIsLoading(false);
-      // 重置文件输入
-      if (inputElement) inputElement.value = '';
+      api.handleError('批量导入失败:', error);
+      finishImport();
     }
   };
 
@@ -1427,7 +1354,12 @@ const VocabManager = () => {
             name="file"
             accept=".json,.csv"
             multiple={false}
+            disabled={isImporting}
             beforeUpload={(file) => {
+              if (importInFlightRef.current) {
+                message.warning('批量导入正在进行，请等待完成');
+                return Upload.LIST_IGNORE;
+              }
               const fileName = file.name.toLowerCase();
               if (!fileName.endsWith('.json') && !fileName.endsWith('.csv')) {
                 message.error('仅支持 JSON 或 CSV 格式文件');
@@ -1441,7 +1373,7 @@ const VocabManager = () => {
             <p className="ant-upload-drag-icon">
               <InboxOutlined />
             </p>
-            <p className="ant-upload-text">点击或拖拽文件到此区域上传</p>
+            <p className="ant-upload-text">{isImporting ? '正在导入，请稍候' : '点击或拖拽文件到此区域上传'}</p>
             <p className="ant-upload-hint">
               支持单个 JSON 或 CSV 文件上传。CSV 字段：japanese, pronunciation,
               chinese, level, tag, category, pitchAccent, examples,

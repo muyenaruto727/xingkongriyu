@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
 import { Cascader, Input, Select, Upload, Modal, message } from 'antd';
 import QuestionList from './QuestionManager/QuestionList';
@@ -30,6 +30,8 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
   const [currentDeleteId, setCurrentDeleteId] = useState(null);
   const [showSuccessAlert, setShowSuccessAlert] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const importInFlightRef = useRef(false);
   
   // 批量导入/导出状态
   const [showImportModal, setShowImportModal] = useState(false);
@@ -447,97 +449,96 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
   };
 
   // 批量导入
-  const handleBatchImport = async (file) => {
-    setIsLoading(true);
-    showToast('开始处理文件...', 'info');
+  const handleBatchImport = (file) => {
+    if (importInFlightRef.current) {
+      message.warning('批量导入正在进行，请等待完成');
+      return;
+    }
+
+    importInFlightRef.current = true;
+    setIsImporting(true);
+    message.loading({
+      key: 'question-batch-import',
+      content: '正在读取并导入题目，请勿重复上传',
+      duration: 0,
+    });
+
+    const finishImport = () => {
+      importInFlightRef.current = false;
+      setIsImporting(false);
+      message.destroy('question-batch-import');
+    };
+
     try {
       const reader = new FileReader();
       reader.onload = async (e) => {
         try {
-          showToast('解析文件中...', 'info');
           const jsonData = JSON.parse(e.target.result);
           if (!Array.isArray(jsonData)) {
-            showToast('JSON文件格式错误，应为数组格式', 'error');
-            setIsLoading(false);
+            message.error('JSON文件格式错误，应为数组格式');
             return;
           }
 
-          // 验证数据格式
-          showToast(`验证数据格式，共 ${jsonData.length} 条数据...`, 'info');
+          // 验证数据格式，并提前合并文件内完全相同的题目。
           const filteredData = jsonData.filter(item => {
             return item.question_text && item.question_type && item.options && Array.isArray(item.options) && item.options.length >= 2 && item.correct_answer !== undefined;
           });
 
           if (filteredData.length === 0) {
-            showToast('没有有效的题目数据', 'error');
-            setIsLoading(false);
+            message.error('没有有效的题目数据');
             return;
           }
 
-          // 与数据库中已有的题目进行去重
-          try {
-            showToast('与数据库中已有的题目进行去重...', 'info');
-            const existingQuestions = await api.getQuestionList({ limit: 10000 });
-            const existingKeys = new Set();
-            
-            if (existingQuestions.data) {
-              existingQuestions.data.forEach(question => {
-                if (question.question_text && question.question_type) {
-                  const key = `${question.question_text}-${question.question_type}`;
-                  existingKeys.add(key);
-                }
-              });
-            }
+          const seen = new Set();
+          const uniqueData = filteredData.filter((item) => {
+            const key = JSON.stringify([
+              String(item.question_text || '').trim(),
+              String(item.question_type || '').trim(),
+              String(item.level || '').trim(),
+            ]);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          const duplicateInFileCount = filteredData.length - uniqueData.length;
 
-            // 过滤掉与数据库中重复的题目
-            const uniqueData = filteredData.filter(item => {
-              const key = `${item.question_text}-${item.question_type}`;
-              return !existingKeys.has(key);
-            });
-
-            if (uniqueData.length === 0) {
-              showToast('所有数据都已存在，没有新数据可导入', 'info');
-              setIsLoading(false);
-              return;
-            } 
-
-            // 发送批量导入请求
-            showToast(`正在导入 ${uniqueData.length} 条新数据...`, 'info');
-            await api.importQuestions({ batch: uniqueData });
-
-            if (uniqueData.length < filteredData.length) {
-              showToast(`已过滤掉 ${filteredData.length - uniqueData.length} 条重复数据，成功导入 ${uniqueData.length} 条新数据`, 'success');
-            } else {
-              showToast(`成功导入 ${uniqueData.length} 条新数据`, 'success');
-            }
-          } catch (error) {
-            api.handleError('去重失败:', error);
-            // 如果去重失败，仍然尝试导入数据
-            showToast(`直接导入 ${filteredData.length} 条数据...`, 'info');
-            await api.importQuestions({ batch: filteredData });
-            showToast(`成功导入 ${filteredData.length} 条数据`, 'success');
+          // 数据库唯一约束负责处理历史数据及并发导入，以返回结果作为最终统计。
+          const importedRows = await api.importQuestions({ batch: uniqueData });
+          if (!Array.isArray(importedRows)) {
+            throw new Error('导入结果格式错误，请刷新列表确认');
           }
+          const importedCount = importedRows.length;
+          const duplicateInDatabaseCount = uniqueData.length - importedCount;
+          const showResult = importedCount > 0 ? Modal.success : Modal.info;
+          showResult({
+            title: importedCount > 0 ? '批量导入完成' : '批量导入结果',
+            content: (
+              <div className="space-y-2">
+                <p className="m-0">文件共 {jsonData.length} 条，有效题目 {filteredData.length} 条。</p>
+                <p className="m-0">文件内重复 {duplicateInFileCount} 条，数据库已存在或同时导入跳过 {duplicateInDatabaseCount} 条。</p>
+                <p className="m-0">成功导入 {importedCount} 条。</p>
+              </div>
+            ),
+            okText: '知道了',
+          });
 
-          showToast('刷新题目列表...', 'info');
           await fetchQuestions();
           setShowImportModal(false);
           setImportFileList([]);
         } catch (error) {
-          showToast('JSON文件解析失败', 'error');
-          api.handleError('解析JSON失败:', error);
+          api.handleError('批量导入失败:', error);
         } finally {
-          setIsLoading(false);
+          finishImport();
         }
       };
       reader.onerror = () => {
-        showToast('文件读取失败', 'error');
-        setIsLoading(false);
+        message.error('文件读取失败，请重新选择文件');
+        finishImport();
       };
       reader.readAsText(file);
     } catch (error) {
       api.handleError('批量导入失败:', error);
-      showToast('批量导入失败', 'error');
-      setIsLoading(false);
+      finishImport();
     }
   };
 
@@ -1238,10 +1239,19 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
             multiple={false}
             accept=".json"
             fileList={importFileList}
-            onChange={({ file, fileList }) => {
-              setImportFileList(fileList);
-              if (file.originFileObj) {
-                handleBatchImport(file.originFileObj);
+            disabled={isImporting}
+            beforeUpload={(file) => {
+              if (importInFlightRef.current) {
+                message.warning('批量导入正在进行，请等待完成');
+                return Upload.LIST_IGNORE;
+              }
+              setImportFileList([file]);
+              handleBatchImport(file);
+              return false;
+            }}
+            onChange={({ fileList }) => {
+              if (!importInFlightRef.current) {
+                setImportFileList(fileList.slice(-1));
               }
             }}
           >
@@ -1250,7 +1260,7 @@ const QuestionManager = ({ defaultType = '', defaultLevel = '' }) => {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
               </svg>
             </p>
-            <p className="ant-upload-text">点击或拖拽文件到此区域上传</p>
+            <p className="ant-upload-text">{isImporting ? '正在导入，请稍候' : '点击或拖拽文件到此区域上传'}</p>
             <p className="ant-upload-hint">
               支持单个 JSON 文件上传
             </p>

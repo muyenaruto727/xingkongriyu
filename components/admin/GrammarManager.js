@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
 import { message, Modal, Select, Input, Upload, Cascader } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
@@ -35,6 +35,8 @@ const GrammarManager = () => {
   const [currentEditId, setCurrentEditId] = useState(null);
   const [currentDeleteId, setCurrentDeleteId] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const importInFlightRef = useRef(false);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [selectedLevel, setSelectedLevel] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
@@ -415,8 +417,26 @@ const GrammarManager = () => {
   };
 
   // 批量导入
-  const handleBatchImport = async (file) => {
-    setIsLoading(true);
+  const handleBatchImport = (file) => {
+    if (importInFlightRef.current) {
+      message.warning('批量导入正在进行，请等待完成');
+      return;
+    }
+
+    importInFlightRef.current = true;
+    setIsImporting(true);
+    message.loading({
+      key: 'grammar-batch-import',
+      content: '正在读取并导入语法，请勿重复上传',
+      duration: 0,
+    });
+
+    const finishImport = () => {
+      importInFlightRef.current = false;
+      setIsImporting(false);
+      message.destroy('grammar-batch-import');
+    };
+
     try {
       const reader = new FileReader();
       reader.onload = async (event) => {
@@ -432,14 +452,12 @@ const GrammarManager = () => {
             data = parseGrammarCsv(content);
           } else {
             message.error('不支持的文件格式，请上传 JSON 或 CSV 文件');
-            setIsLoading(false);
             return;
           }
 
           // 验证数据格式
           if (!Array.isArray(data)) {
             message.error('文件内容格式错误');
-            setIsLoading(false);
             return;
           }
 
@@ -456,7 +474,6 @@ const GrammarManager = () => {
 
           if (filteredData.length === 0) {
             message.error('文件中没有有效的语法数据');
-            setIsLoading(false);
             return;
           }
 
@@ -489,14 +506,17 @@ const GrammarManager = () => {
         } catch (error) {
           api.handleError('批量导入失败:', error);
         } finally {
-          setIsLoading(false);
+          finishImport();
         }
+      };
+      reader.onerror = () => {
+        message.error('文件读取失败，请重新选择文件');
+        finishImport();
       };
       reader.readAsText(file, 'UTF-8');
     } catch (error) {
       api.handleError('批量导入失败:', error);
-      message.error('批量导入失败');
-      setIsLoading(false);
+      finishImport();
     }
   };
 
@@ -1242,7 +1262,12 @@ const GrammarManager = () => {
             name="file"
             multiple={false}
             accept=".json,.csv"
+            disabled={isImporting}
             beforeUpload={(file) => {
+              if (importInFlightRef.current) {
+                message.warning('批量导入正在进行，请等待完成');
+                return Upload.LIST_IGNORE;
+              }
               const fileName = file.name.toLowerCase();
               if (!fileName.endsWith('.json') && !fileName.endsWith('.csv')) {
                 message.error('仅支持 JSON 或 CSV 格式文件');
@@ -1255,7 +1280,7 @@ const GrammarManager = () => {
             <p className="ant-upload-drag-icon">
               <InboxOutlined />
             </p>
-            <p className="ant-upload-text">点击或拖拽文件到此区域上传</p>
+            <p className="ant-upload-text">{isImporting ? '正在导入，请稍候' : '点击或拖拽文件到此区域上传'}</p>
             <p className="ant-upload-hint">
               支持单个 JSON 或 CSV 文件上传。CSV 字段：grammarPoint, level, japaneseMeaning, chineseMeaning, chineseBriefMeaning, continuation, attentionPoints, examples, translationExercises, referenceAnswers, textbooks, lessons, relatedGrammars。
             </p>

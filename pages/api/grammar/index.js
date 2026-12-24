@@ -24,6 +24,106 @@ function toQueryList(value) {
   return String(value).split(',').map((item) => item.trim()).filter(Boolean);
 }
 
+const GRAMMAR_INSERT_COLUMNS = [
+  'grammar_point',
+  'level',
+  'japanese_meaning',
+  'chinese_meaning',
+  'continuation',
+  'attention_points',
+  'translation_exercises',
+  'reference_answers',
+  'examples',
+  'textbook',
+  'lesson',
+  'related_grammars',
+  '"chineseBriefMeaning"',
+];
+const GRAMMAR_BATCH_SIZE = 500;
+
+function normalizeTextArray(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item || '').trim()).filter(Boolean);
+  }
+
+  if (value === undefined || value === null || value === '') {
+    return [];
+  }
+
+  return [String(value).trim()].filter(Boolean);
+}
+
+function normalizeGrammarInsertRecord(item = {}) {
+  return [
+    String(item.grammarPoint || '').trim(),
+    String(item.level || '').trim(),
+    String(item.japaneseMeaning || '').trim(),
+    String(item.chineseMeaning || '').trim(),
+    String(item.continuation || '').trim(),
+    String(item.attentionPoints || '').trim(),
+    normalizeTextArray(item.translationExercises),
+    normalizeTextArray(item.referenceAnswers),
+    normalizeTextArray(item.examples),
+    serializeCommaList(item.textbook ?? item.textbooks),
+    serializeCommaList(item.lesson ?? item.lessons),
+    JSON.stringify(normalizeRelatedGrammars(item.relatedGrammars || item.related_grammars)),
+    String(item.chineseBriefMeaning || '').trim(),
+  ];
+}
+
+function buildGrammarInsertQuery(records) {
+  const params = [];
+  const values = records.map((record) => {
+    const placeholders = record.map((value) => {
+      params.push(value);
+      return `$${params.length}`;
+    });
+    return `(${placeholders.join(', ')})`;
+  });
+
+  return {
+    text: `INSERT INTO grammar (${GRAMMAR_INSERT_COLUMNS.join(', ')})
+           VALUES ${values.join(', ')}
+           ON CONFLICT (grammar_point, level) DO NOTHING
+           RETURNING *`,
+    values: params,
+  };
+}
+
+async function insertGrammarRecords(records) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const inserted = [];
+
+    for (let index = 0; index < records.length; index += GRAMMAR_BATCH_SIZE) {
+      const chunk = records.slice(index, index + GRAMMAR_BATCH_SIZE);
+      const result = await client.query(buildGrammarInsertQuery(chunk.map(normalizeGrammarInsertRecord)));
+      inserted.push(...result.rows);
+    }
+
+    await client.query('COMMIT');
+    return inserted;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function handleGrammarWriteError(error, res) {
+  if (error.code === '23505' && error.constraint === 'idx_grammar_unique_point_level') {
+    return res.status(409).json({
+      success: false,
+      error: { code: 'DUPLICATE_RESOURCE', message: '语法点已存在' },
+    });
+  }
+
+  return handleError(error, null, res);
+}
+
 async function handler(req, res) {
   const { method } = req;
 
@@ -133,43 +233,34 @@ async function handler(req, res) {
     case 'POST':
       try {
         const { batch, grammarPoint, level, japaneseMeaning, chineseMeaning, chineseBriefMeaning, continuation, attentionPoints, translationExercises, referenceAnswers, examples, textbook, lesson, relatedGrammars } = req.body;
-        const isDuplicateGrammar = async (item) => {
-          const duplicateResult = await pool.query(
-            'SELECT id FROM grammar WHERE grammar_point = $1 AND level = $2 LIMIT 1',
-            [item.grammarPoint, item.level]
-          );
-          return duplicateResult.rows.length > 0;
-        };
         
         // 处理批量导入
         if (batch && Array.isArray(batch)) {
-          const results = [];
-          for (const item of batch) {
-            if (await isDuplicateGrammar(item)) {
-              continue;
-            }
-            const result = await pool.query(
-              `INSERT INTO grammar (grammar_point, level, japanese_meaning, chinese_meaning, continuation, attention_points, translation_exercises, reference_answers, examples, textbook, lesson, related_grammars, "chineseBriefMeaning")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-               RETURNING *`,
-              [item.grammarPoint, item.level, item.japaneseMeaning || '', item.chineseMeaning || '', item.continuation || '', item.attentionPoints || '', item.translationExercises || [], item.referenceAnswers || [], item.examples || [], serializeCommaList(item.textbook ?? item.textbooks), serializeCommaList(item.lesson ?? item.lessons), JSON.stringify(normalizeRelatedGrammars(item.relatedGrammars || item.related_grammars)), String(item.chineseBriefMeaning || '').trim()]
-            );
-            results.push(result.rows[0]);
+          if (batch.length === 0) {
+            return successResponse(res, [], '批量导入成功');
           }
+          const results = await insertGrammarRecords(batch);
           return successResponse(res, results, '批量导入成功');
         } else {
-          if (await isDuplicateGrammar({ grammarPoint, level })) {
+          const inserted = await insertGrammarRecords([{
+            grammarPoint,
+            level,
+            japaneseMeaning,
+            chineseMeaning,
+            chineseBriefMeaning,
+            continuation,
+            attentionPoints,
+            translationExercises,
+            referenceAnswers,
+            examples,
+            textbook,
+            lesson,
+            relatedGrammars,
+          }]);
+          const row = inserted[0];
+          if (!row) {
             return res.status(409).json({ success: false, error: { code: 'DUPLICATE_RESOURCE', message: '语法点已存在' } });
           }
-          // 处理单个语法添加
-          const result = await pool.query(
-            `INSERT INTO grammar (grammar_point, level, japanese_meaning, chinese_meaning, continuation, attention_points, translation_exercises, reference_answers, examples, textbook, lesson, related_grammars, "chineseBriefMeaning")
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-             RETURNING *`,
-            [grammarPoint, level, japaneseMeaning || '', chineseMeaning || '', continuation || '', attentionPoints || '', translationExercises || [], referenceAnswers || [], examples || [], serializeCommaList(textbook), serializeCommaList(lesson), JSON.stringify(normalizeRelatedGrammars(relatedGrammars)), String(chineseBriefMeaning || '').trim()]
-          );
-          
-          const row = result.rows[0];
           const grammarItem = {
             id: row.id,
             grammarPoint: row.grammar_point,
@@ -189,7 +280,7 @@ async function handler(req, res) {
           return successResponse(res, grammarItem, '语法添加成功');
         }
       } catch (error) {
-        handleError(error, req, res);
+        handleGrammarWriteError(error, res);
       }
       break;
 
@@ -228,7 +319,7 @@ async function handler(req, res) {
         };
         return successResponse(res, grammarItem, '语法更新成功');
       } catch (error) {
-        handleError(error, req, res);
+        handleGrammarWriteError(error, res);
       }
       break;
 

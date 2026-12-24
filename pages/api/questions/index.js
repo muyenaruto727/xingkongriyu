@@ -47,6 +47,110 @@ function normalizeQuestionMetadata({ is_real_exam, real_exam_year, textbook, tex
   };
 }
 
+const QUESTION_INSERT_COLUMNS = [
+  'question_text',
+  'question_type',
+  'options',
+  'correct_answer',
+  'explanation',
+  'level',
+  'is_real_exam',
+  'category',
+  'tag',
+  'passage',
+  'audio_url',
+  'real_exam_year',
+  'textbook',
+  'lesson',
+];
+const QUESTION_BATCH_SIZE = 500;
+
+function normalizeQuestionOptions(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item ?? ''));
+  }
+
+  try {
+    const parsed = JSON.parse(value || '[]');
+    return Array.isArray(parsed) ? parsed.map((item) => String(item ?? '')) : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function normalizeQuestionInsertRecord(item, metadata, overrides = {}) {
+  const questionType = overrides.questionType ?? item.question_type;
+  return [
+    String(overrides.questionText ?? item.question_text ?? '').trim(),
+    String(questionType || '').trim(),
+    normalizeQuestionOptions(overrides.options ?? item.options),
+    String(overrides.correctAnswer ?? item.correct_answer ?? ''),
+    String(overrides.explanation ?? item.explanation ?? ''),
+    String(overrides.level ?? item.level ?? '').trim(),
+    metadata.isRealExam,
+    String(overrides.category ?? item.category ?? ''),
+    normalizeQuestionTagForType(questionType, overrides.tag ?? item.tag),
+    String(overrides.passage ?? item.passage ?? ''),
+    String(overrides.audioUrl ?? item.audio_url ?? ''),
+    metadata.realExamYear,
+    metadata.textbook,
+    metadata.lesson,
+  ];
+}
+
+function buildQuestionInsertQuery(records) {
+  const params = [];
+  const values = records.map((record) => {
+    const placeholders = record.map((value) => {
+      params.push(value);
+      return `$${params.length}`;
+    });
+    return `(${placeholders.join(', ')})`;
+  });
+
+  return {
+    text: `INSERT INTO questions (${QUESTION_INSERT_COLUMNS.join(', ')})
+           VALUES ${values.join(', ')}
+           ON CONFLICT (question_text, question_type, level) DO NOTHING
+           RETURNING *`,
+    values: params,
+  };
+}
+
+async function insertQuestionRecords(records) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const inserted = [];
+
+    for (let index = 0; index < records.length; index += QUESTION_BATCH_SIZE) {
+      const chunk = records.slice(index, index + QUESTION_BATCH_SIZE);
+      const result = await client.query(buildQuestionInsertQuery(chunk));
+      inserted.push(...result.rows);
+    }
+
+    await client.query('COMMIT');
+    return inserted;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function handleQuestionWriteError(error, req, res) {
+  if (error.code === '23505' && error.constraint === 'idx_questions_unique_text_type_level') {
+    return res.status(409).json({
+      success: false,
+      error: { code: 'DUPLICATE_RESOURCE', message: '题目已存在' },
+    });
+  }
+
+  return handleError(error, req, res);
+}
+
 async function handler(req, res) {
   const { method, query } = req;
   const { id, level, type, is_real_exam, textbooks, lessons, textbook, lesson, page = 1, limit = 10 } = query;
@@ -185,35 +289,18 @@ async function handler(req, res) {
           lesson,
           lessons,
         } = req.body;
-        const isDuplicateQuestion = async (item) => {
-          const duplicateResult = await pool.query(
-            'SELECT id FROM questions WHERE question_text = $1 AND question_type = $2 AND level = $3 LIMIT 1',
-            [item.question_text, item.question_type, item.level]
-          );
-          return duplicateResult.rows.length > 0;
-        };
-
         // 处理批量导入
         if (batch && Array.isArray(batch)) {
-          const results = [];
+          const records = [];
           for (const item of batch) {
             const metadata = normalizeQuestionMetadata(item);
             if (metadata.error) {
               return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: metadata.error } });
             }
-            if (await isDuplicateQuestion(item)) {
-              continue;
-            }
-            const normalizedTag = normalizeQuestionTagForType(item.question_type, item.tag);
-            const insertResult = await pool.query(
-              `INSERT INTO questions
-               (question_text, question_type, options, correct_answer, explanation, level, is_real_exam, category, tag, passage, audio_url, real_exam_year, textbook, lesson)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-               RETURNING *`,
-              [item.question_text, item.question_type, item.options, item.correct_answer, item.explanation, item.level, metadata.isRealExam, item.category || '', normalizedTag, item.passage || '', item.audio_url || '', metadata.realExamYear, metadata.textbook, metadata.lesson]
-            );
-            results.push(insertResult.rows[0]);
+            records.push(normalizeQuestionInsertRecord(item, metadata));
           }
+          if (records.length === 0) return successResponse(res, [], '批量导入成功');
+          const results = await insertQuestionRecords(records);
           return successResponse(res, results, '批量导入成功');
         }
 
@@ -224,37 +311,35 @@ async function handler(req, res) {
 
         if ((question_type === 'reading' || (question_type === 'grammar' && category === 'text_grammar')) && questions && questions.length > 0) {
           // 处理阅读题和文法题的文章语法类别的多个题目组
-          const insertedQuestions = [];
-          const normalizedTag = normalizeQuestionTagForType(question_type, tag);
-          for (const q of questions) {
-            const currentPassage = (question_type === 'grammar' && category === 'text_grammar') ? grammarPassage : passage;
-            if (await isDuplicateQuestion({ question_text: q.question_text, question_type, level: qLevel })) {
-              continue;
-            }
-            const insertResult = await pool.query(
-              `INSERT INTO questions
-               (question_text, question_type, options, correct_answer, explanation, level, is_real_exam, category, tag, passage, audio_url, real_exam_year, textbook, lesson)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-               RETURNING *`,
-              [q.question_text, question_type, q.options, q.correct_answer, q.explanation, qLevel, metadata.isRealExam, category, normalizedTag, currentPassage, audio_url, metadata.realExamYear, metadata.textbook, metadata.lesson]
-            );
-            insertedQuestions.push(insertResult.rows[0]);
-          }
+          const currentPassage = (question_type === 'grammar' && category === 'text_grammar') ? grammarPassage : passage;
+          const insertedQuestions = await insertQuestionRecords(questions.map((question) => (
+            normalizeQuestionInsertRecord(question, metadata, {
+              questionType: question_type,
+              level: qLevel,
+              category,
+              tag,
+              passage: currentPassage,
+              audioUrl: audio_url,
+            })
+          )));
           return successResponse(res, { questions: insertedQuestions }, '题目组添加成功');
         } else {
-          if (await isDuplicateQuestion({ question_text, question_type, level: qLevel })) {
+          const inserted = await insertQuestionRecords([normalizeQuestionInsertRecord({
+            question_text,
+            question_type,
+            options,
+            correct_answer,
+            explanation,
+            level: qLevel,
+            category,
+            tag,
+            passage,
+            audio_url,
+          }, metadata)]);
+          if (inserted.length === 0) {
             return res.status(409).json({ success: false, error: { code: 'DUPLICATE_RESOURCE', message: '题目已存在' } });
           }
-          // 处理其他类型的题目
-          const normalizedTag = normalizeQuestionTagForType(question_type, tag);
-          const insertResult = await pool.query(
-            `INSERT INTO questions
-             (question_text, question_type, options, correct_answer, explanation, level, is_real_exam, category, tag, passage, audio_url, real_exam_year, textbook, lesson)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-             RETURNING *`,
-            [question_text, question_type, options, correct_answer, explanation, qLevel, metadata.isRealExam, category, normalizedTag, passage, audio_url, metadata.realExamYear, metadata.textbook, metadata.lesson]
-          );
-          return successResponse(res, insertResult.rows[0], '题目添加成功');
+          return successResponse(res, inserted[0], '题目添加成功');
         }
         break;
 
@@ -322,7 +407,7 @@ async function handler(req, res) {
         res.status(405).json({ success: false, error: { code: 'METHOD_NOT_ALLOWED', message: `Method ${method} Not Allowed` } });
     }
   } catch (error) {
-    handleError(error, req, res);
+    handleQuestionWriteError(error, req, res);
   }
 }
 

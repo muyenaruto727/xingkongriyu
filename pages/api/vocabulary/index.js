@@ -6,7 +6,6 @@ const { withAdminForMethods } = require('../../../lib/apiAuth');
 const { parseIntegerParam } = require('../../../lib/requestValidation');
 const {
   buildVocabularyFilterCandidates,
-  buildVocabularyDuplicateKey,
   normalizeVocabularyRecord,
 } = require('../../../lib/vocabularyOptions');
 const {
@@ -46,6 +45,99 @@ function toQueryList(value) {
   }
 
   return String(value).split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+const VOCABULARY_INSERT_COLUMNS = [
+  'japanese',
+  'pronunciation',
+  'chinese',
+  'level',
+  'category',
+  'pitch_accent',
+  'tag',
+  'examples',
+  'textbook',
+  'lesson',
+];
+const VOCABULARY_BATCH_SIZE = 500;
+
+function serializeVocabularySelection(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item).trim()).filter(Boolean).join(',');
+  }
+
+  return String(value || '').trim();
+}
+
+function normalizeVocabularyInsertRecord(item = {}) {
+  const normalized = normalizeVocabularyRecord(item);
+  return [
+    String(normalized.japanese || '').trim(),
+    String(normalized.pronunciation || '').trim(),
+    String(normalized.chinese || '').trim(),
+    normalized.level,
+    normalized.category,
+    normalized.pitch_accent,
+    normalized.tag,
+    JSON.stringify(normalized.examples || []),
+    serializeVocabularySelection(normalized.textbooks ?? normalized.textbook),
+    serializeVocabularySelection(normalized.lessons ?? normalized.lesson),
+  ];
+}
+
+function buildVocabularyInsertQuery(records) {
+  const values = [];
+  const params = [];
+
+  records.forEach((record) => {
+    const placeholders = record.map((value) => {
+      params.push(value);
+      return `$${params.length}`;
+    });
+    values.push(`(${placeholders.join(', ')})`);
+  });
+
+  return {
+    text: `INSERT INTO vocabulary (${VOCABULARY_INSERT_COLUMNS.join(', ')})
+           VALUES ${values.join(', ')}
+           ON CONFLICT (japanese, COALESCE(pronunciation, ''), chinese, COALESCE(tag, '')) WHERE deleted_at IS NULL DO NOTHING
+           RETURNING *`,
+    values: params,
+  };
+}
+
+async function insertVocabularyRecords(records) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const inserted = [];
+
+    for (let index = 0; index < records.length; index += VOCABULARY_BATCH_SIZE) {
+      const chunk = records.slice(index, index + VOCABULARY_BATCH_SIZE);
+      const result = await client.query(buildVocabularyInsertQuery(chunk.map(normalizeVocabularyInsertRecord)));
+      inserted.push(...result.rows);
+    }
+
+    await client.query('COMMIT');
+    return inserted;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function handleVocabularyWriteError(error, req, res) {
+  if (error.code === '23505' && error.constraint === 'uq_vocabulary_active_word_details') {
+    return res.status(409).json({
+      success: false,
+      error: { code: 'DUPLICATE_RESOURCE', message: '词汇已存在' },
+    });
+  }
+
+  return handleError(error, req, res);
 }
 
 async function handler(req, res) {
@@ -182,69 +274,11 @@ async function handler(req, res) {
           lesson,
         } = req.body;
 
-        const isDuplicateVocab = async (item) => {
-          const duplicateResult = await pool.query(
-            `SELECT japanese, pronunciation, chinese, tag
-             FROM vocabulary
-             WHERE japanese = $1 AND pronunciation = $2 AND chinese = $3`,
-            [item.japanese, item.pronunciation, item.chinese]
-          );
-          const duplicateKey = buildVocabularyDuplicateKey(item);
-          return duplicateResult.rows.some((existing) => (
-            buildVocabularyDuplicateKey(existing) === duplicateKey
-          ));
-        };
-
         if (batch && Array.isArray(batch)) {
-          const results = [];
-
-          for (const item of batch) {
-            const normalizedItem = normalizeVocabularyRecord(item);
-            if (await isDuplicateVocab(normalizedItem)) {
-              continue;
-            }
-
-            let query;
-            let params;
-
-            try {
-              query = `INSERT INTO vocabulary (japanese, pronunciation, chinese, level, category, pitch_accent, tag, examples, textbook, lesson)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                       RETURNING *`;
-              params = [
-                normalizedItem.japanese,
-                normalizedItem.pronunciation,
-                normalizedItem.chinese,
-                normalizedItem.level,
-                normalizedItem.category,
-                normalizedItem.pitch_accent,
-                normalizedItem.tag,
-                JSON.stringify(normalizedItem.examples || []),
-                Array.isArray(normalizedItem.textbooks) ? normalizedItem.textbooks.join(',') : normalizedItem.textbooks,
-                Array.isArray(normalizedItem.lessons) ? normalizedItem.lessons.join(',') : normalizedItem.lessons,
-              ];
-              const result = await pool.query(query, params);
-              results.push(result.rows[0]);
-            } catch (error) {
-              console.log('Falling back to original schema without textbook and lesson');
-              query = `INSERT INTO vocabulary (japanese, pronunciation, chinese, level, category, pitch_accent, tag, examples)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                       RETURNING *`;
-              params = [
-                normalizedItem.japanese,
-                normalizedItem.pronunciation,
-                normalizedItem.chinese,
-                normalizedItem.level,
-                normalizedItem.category,
-                normalizedItem.pitch_accent,
-                normalizedItem.tag,
-                JSON.stringify(normalizedItem.examples || []),
-              ];
-              const result = await pool.query(query, params);
-              results.push(result.rows[0]);
-            }
+          if (batch.length === 0) {
+            return successResponse(res, [], '批量导入成功');
           }
-
+          const results = await insertVocabularyRecords(batch);
           cache.clear();
           return successResponse(res, results, '批量导入成功');
         }
@@ -262,53 +296,14 @@ async function handler(req, res) {
           lesson,
         });
 
-        if (await isDuplicateVocab(normalizedItem)) {
+        const inserted = await insertVocabularyRecords([normalizedItem]);
+        if (inserted.length === 0) {
           return res.status(409).json({ success: false, error: { code: 'DUPLICATE_RESOURCE', message: '词汇已存在' } });
         }
-
-        let query;
-        let params;
-
-        try {
-          query = `INSERT INTO vocabulary (japanese, pronunciation, chinese, level, category, pitch_accent, tag, examples, textbook, lesson)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                   RETURNING *`;
-          params = [
-            normalizedItem.japanese,
-            normalizedItem.pronunciation,
-            normalizedItem.chinese,
-            normalizedItem.level,
-            normalizedItem.category,
-            normalizedItem.pitch_accent,
-            normalizedItem.tag,
-            JSON.stringify(normalizedItem.examples || []),
-            normalizedItem.textbook,
-            normalizedItem.lesson,
-          ];
-          const result = await pool.query(query, params);
-          cache.clear();
-          return successResponse(res, result.rows[0], '词汇添加成功');
-        } catch (error) {
-          console.log('Falling back to original schema without textbook and lesson');
-          query = `INSERT INTO vocabulary (japanese, pronunciation, chinese, level, category, pitch_accent, tag, examples)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                   RETURNING *`;
-          params = [
-            normalizedItem.japanese,
-            normalizedItem.pronunciation,
-            normalizedItem.chinese,
-            normalizedItem.level,
-            normalizedItem.category,
-            normalizedItem.pitch_accent,
-            normalizedItem.tag,
-            JSON.stringify(normalizedItem.examples || []),
-          ];
-          const result = await pool.query(query, params);
-          cache.clear();
-          return successResponse(res, result.rows[0], '词汇添加成功');
-        }
+        cache.clear();
+        return successResponse(res, inserted[0], '词汇添加成功');
       } catch (error) {
-        handleError(error, req, res);
+        handleVocabularyWriteError(error, req, res);
       }
       break;
 
@@ -367,7 +362,7 @@ async function handler(req, res) {
           return successResponse(res, result.rows[0], '词汇更新成功');
         }
       } catch (error) {
-        handleError(error, req, res);
+        handleVocabularyWriteError(error, req, res);
       }
       break;
 
