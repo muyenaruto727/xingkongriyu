@@ -184,22 +184,35 @@ async function handleGetCourses(req, res) {
 // 删除课程
 async function handleDeleteCourse(req, res) {
   const { id } = req.query;
+  const client = await pool.connect();
   
   try {
-    // 检查课程是否存在
-    const checkQuery = 'SELECT * FROM courses WHERE id = $1';
-    const checkResult = await pool.query(checkQuery, [id]);
+    await client.query('BEGIN');
+
+    // Lock the course row so concurrent course/chapters changes cannot interleave.
+    const checkResult = await client.query('SELECT id FROM courses WHERE id = $1 FOR UPDATE', [id]);
     
     if (checkResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: '课程不存在' } });
     }
-    
-    const deleteQuery = 'DELETE FROM courses WHERE id = $1';
-    const result = await pool.query(deleteQuery, [id]);
+
+    // Delete dependent records explicitly because the foreign keys intentionally do not cascade.
+    await client.query(
+      `DELETE FROM sections
+       WHERE chapter_id IN (SELECT id FROM chapters WHERE course_id = $1)`,
+      [id],
+    );
+    await client.query('DELETE FROM chapters WHERE course_id = $1', [id]);
+    await client.query('DELETE FROM courses WHERE id = $1', [id]);
+    await client.query('COMMIT');
     
     return successResponse(res, null, '课程删除成功');
   } catch (error) {
+    await client.query('ROLLBACK');
     handleError(error, req, res);
+  } finally {
+    client.release();
   }
 }
 
