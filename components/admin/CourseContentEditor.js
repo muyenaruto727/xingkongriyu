@@ -10,7 +10,7 @@ const LAYOUT_OPTIONS = [
 ];
 
 const TEXT_COLORS = [
-  { label: '靛蓝', value: '#276A9D' },
+  { label: '学习蓝', value: '#4176E6' },
   { label: '青绿', value: '#0F766E' },
   { label: '琥珀', value: '#B45309' },
   { label: '砖红', value: '#B23A48' },

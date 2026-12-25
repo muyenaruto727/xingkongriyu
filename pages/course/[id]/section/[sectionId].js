@@ -6,7 +6,9 @@ import Footer from '../../../../components/layout/Footer';
 import LinkedGrammarCard from '../../../../components/course/LinkedGrammarCard';
 import { api } from '../../../../lib/api';
 import {
+  getStructuredCourseBlocks,
   parseStructuredCourseContent,
+  renderStructuredCourseBlockToHtml,
   renderCourseContentToHtml,
 } from '../../../../lib/courseSectionContent';
 import { formatVocabularyField } from '../../../../lib/vocabularyOptions';
@@ -57,6 +59,40 @@ const renderContent = (html) => {
   return parts;
 };
 
+const CoursePager = ({ currentIndex, total, onPrevious, onNext, label, itemName = '条' }) => {
+  if (total <= 1) return null;
+
+  return (
+    <nav className="course-learning-pager" aria-label={label}>
+      <button
+        type="button"
+        className="course-learning-pager-button"
+        onClick={onPrevious}
+        disabled={currentIndex === 0}
+        aria-label={`上一${itemName}`}
+      >
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="m11.75 4.75-5.25 5.25 5.25 5.25" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <span className="course-learning-pager-count" aria-live="polite">
+        {currentIndex + 1} / {total}
+      </span>
+      <button
+        type="button"
+        className="course-learning-pager-button"
+        onClick={onNext}
+        disabled={currentIndex === total - 1}
+        aria-label={`下一${itemName}`}
+      >
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="m8.25 4.75 5.25 5.25-5.25 5.25" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </nav>
+  );
+};
+
 const SectionDetail = () => {
   const router = useRouter();
   const { id, sectionId } = router.query;
@@ -64,6 +100,8 @@ const SectionDetail = () => {
   const [course, setCourse] = useState(null);
   const [linkedItems, setLinkedItems] = useState([]);
   const [revealedQuestionIds, setRevealedQuestionIds] = useState([]);
+  const [structuredBlockIndex, setStructuredBlockIndex] = useState(0);
+  const [practiceQuestionIndex, setPracticeQuestionIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -96,6 +134,8 @@ const SectionDetail = () => {
           if (foundSection) {
             setSection(foundSection);
             setRevealedQuestionIds([]);
+            setStructuredBlockIndex(0);
+            setPracticeQuestionIndex(0);
             const contentType = foundSection.content_type || foundSection.contentType;
             if (contentType === 'vocabulary') {
               const response = await api.getVocabList({
@@ -178,6 +218,32 @@ const SectionDetail = () => {
   const contentType = section.content_type || section.contentType;
   const structuredContent = parseStructuredCourseContent(section.content);
   const structuredLayout = structuredContent?.layout || '';
+  const isPagedLearningLayout = ['patterns', 'examples'].includes(structuredLayout);
+  const learningBlocks = isPagedLearningLayout ? getStructuredCourseBlocks(structuredContent) : [];
+  const activeLearningIndex = Math.min(structuredBlockIndex, Math.max(learningBlocks.length - 1, 0));
+  const activeLearningBlock = learningBlocks[activeLearningIndex];
+  const activePracticeIndex = Math.min(practiceQuestionIndex, Math.max(linkedItems.length - 1, 0));
+  const activePracticeQuestion = linkedItems[activePracticeIndex];
+  const activePracticeOptions = activePracticeQuestion ? parseQuestionOptions(activePracticeQuestion.options) : [];
+  const isActivePracticeAnswerRevealed = activePracticeQuestion
+    ? revealedQuestionIds.includes(activePracticeQuestion.id)
+    : false;
+
+  const showPreviousLearningBlock = () => {
+    setStructuredBlockIndex((index) => Math.max(0, index - 1));
+  };
+
+  const showNextLearningBlock = () => {
+    setStructuredBlockIndex((index) => Math.min(learningBlocks.length - 1, index + 1));
+  };
+
+  const showPreviousPracticeQuestion = () => {
+    setPracticeQuestionIndex((index) => Math.max(0, index - 1));
+  };
+
+  const showNextPracticeQuestion = () => {
+    setPracticeQuestionIndex((index) => Math.min(linkedItems.length - 1, index + 1));
+  };
 
   return (
     <div className={`course-section-page flex min-h-screen flex-col ${contentType === 'grammar' ? 'bg-white' : 'bg-[#f5f8fb]'}`}>
@@ -227,7 +293,7 @@ const SectionDetail = () => {
                 </div>
               )}
 
-              {['conversation', 'reading', 'lesson'].includes(contentType) && section.content && (
+              {['conversation', 'reading', 'lesson'].includes(contentType) && section.content && !isPagedLearningLayout && (
                 <div className={`course-annotated-surface course-annotated-surface--${structuredLayout || contentType} mb-8`}>
                   <div
                     className={`course-annotated-content ${structuredLayout ? `course-annotated-content--${structuredLayout}` : ''}`}
@@ -236,6 +302,35 @@ const SectionDetail = () => {
                         firstLineAsTitle: contentType === 'reading',
                       }),
                     }}
+                  />
+                </div>
+              )}
+
+              {['conversation', 'reading', 'lesson'].includes(contentType) && section.content && isPagedLearningLayout && (
+                <div className={`course-paged-learning course-paged-learning--${structuredLayout}`}>
+                  {activeLearningBlock ? (
+                    <div className={`course-annotated-surface course-annotated-surface--${structuredLayout} course-paged-learning-card`}>
+                      <div
+                        className={`course-annotated-content course-annotated-content--${structuredLayout}`}
+                        dangerouslySetInnerHTML={{
+                          __html: renderStructuredCourseBlockToHtml(
+                            structuredContent,
+                            activeLearningBlock,
+                            activeLearningIndex,
+                          ),
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <p className="text-gray-600">暂无内容</p>
+                  )}
+
+                  <CoursePager
+                    currentIndex={activeLearningIndex}
+                    total={learningBlocks.length}
+                    onPrevious={showPreviousLearningBlock}
+                    onNext={showNextLearningBlock}
+                    label={`${structuredLayout === 'patterns' ? '文型' : '例文'}翻页`}
                   />
                 </div>
               )}
@@ -278,54 +373,58 @@ const SectionDetail = () => {
               )}
 
               {contentType === 'practice' && (
-                <div className="mb-8 space-y-4">
-                  {linkedItems.map((item, index) => {
-                    const options = parseQuestionOptions(item.options);
-                    const isAnswerRevealed = revealedQuestionIds.includes(item.id);
-
-                    return (
-                      <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                        <div className="flex items-start gap-3">
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-200 bg-sky-50 text-sm font-semibold text-sky-700">
-                            {index + 1}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            {item.passage && <p className="mb-3 whitespace-pre-wrap text-sm leading-7 text-slate-600">{item.passage}</p>}
-                            <p className="whitespace-pre-wrap text-base font-medium leading-7 text-slate-900">{item.question_text || item.question}</p>
-                            {options.length > 0 && (
-                              <ol className="mt-4 grid gap-2 md:grid-cols-2">
-                                {options.map((option, optionIndex) => (
-                                  <li key={`${item.id}-${optionIndex}`} className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-700">
-                                    <span className="mr-2 font-semibold text-slate-500">{String.fromCharCode(65 + optionIndex)}.</span>
-                                    {option}
-                                  </li>
-                                ))}
-                              </ol>
-                            )}
-                            <div className="mt-4 flex flex-wrap items-center gap-3">
-                              <button
-                                type="button"
-                                className="rounded border border-sky-300 bg-white px-3 py-1.5 text-sm font-medium text-sky-700 transition-colors hover:bg-sky-50"
-                                onClick={() => setRevealedQuestionIds((ids) => (
-                                  ids.includes(item.id) ? ids.filter((id) => id !== item.id) : [...ids, item.id]
-                                ))}
-                              >
-                                {isAnswerRevealed ? '收起答案' : '查看答案'}
-                              </button>
-                              {item.level && <span className="text-xs text-slate-500">{item.level}</span>}
-                            </div>
-                            {isAnswerRevealed && (
-                              <div className="mt-4 rounded border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm leading-6 text-slate-700">
-                                <p><span className="font-semibold text-emerald-800">答案：</span>{formatQuestionAnswer(item)}</p>
-                                {item.explanation && <p className="mt-2"><span className="font-semibold text-emerald-800">解析：</span>{item.explanation}</p>}
-                              </div>
-                            )}
-                          </div>
+                <div className="course-paged-learning course-paged-learning--practice">
+                  {activePracticeQuestion ? (
+                    <article className="course-practice-card">
+                      <div className="course-practice-card-heading">
+                        <span className="course-practice-index">{activePracticeIndex + 1}</span>
+                        <div className="min-w-0 flex-1">
+                          {activePracticeQuestion.passage && <p className="course-practice-passage">{activePracticeQuestion.passage}</p>}
+                          <p className="course-practice-question">{activePracticeQuestion.question_text || activePracticeQuestion.question}</p>
                         </div>
-                      </article>
-                    );
-                  })}
-                  {linkedItems.length === 0 && <p className="text-gray-600">暂无关联练习题</p>}
+                      </div>
+                      {activePracticeOptions.length > 0 && (
+                        <ol className="course-practice-options">
+                          {activePracticeOptions.map((option, optionIndex) => (
+                            <li key={`${activePracticeQuestion.id}-${optionIndex}`}>
+                              <span>{String.fromCharCode(65 + optionIndex)}.</span>
+                              {option}
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                      <div className="course-practice-actions">
+                        <button
+                          type="button"
+                          className="course-practice-answer-button"
+                          onClick={() => setRevealedQuestionIds((ids) => (
+                            ids.includes(activePracticeQuestion.id)
+                              ? ids.filter((questionId) => questionId !== activePracticeQuestion.id)
+                              : [...ids, activePracticeQuestion.id]
+                          ))}
+                        >
+                          {isActivePracticeAnswerRevealed ? '收起答案' : '查看答案'}
+                        </button>
+                        {activePracticeQuestion.level && <span className="course-practice-level">{activePracticeQuestion.level}</span>}
+                      </div>
+                      {isActivePracticeAnswerRevealed && (
+                        <div className="course-practice-answer">
+                          <p><span>答案：</span>{formatQuestionAnswer(activePracticeQuestion)}</p>
+                          {activePracticeQuestion.explanation && <p><span>解析：</span>{activePracticeQuestion.explanation}</p>}
+                        </div>
+                      )}
+                    </article>
+                  ) : (
+                    <p className="text-gray-600">暂无关联练习题</p>
+                  )}
+                  <CoursePager
+                    currentIndex={activePracticeIndex}
+                    total={linkedItems.length}
+                    onPrevious={showPreviousPracticeQuestion}
+                    onNext={showNextPracticeQuestion}
+                    label="课后练习翻页"
+                    itemName="题"
+                  />
                 </div>
               )}
 
@@ -380,7 +479,8 @@ const SectionDetail = () => {
           margin-bottom: 1.25rem;
         }
         .course-content-shell--conversation,
-        .course-content-shell--lesson {
+        .course-content-shell--lesson,
+        .course-content-shell--practice {
           display: flex;
           flex-direction: column;
           justify-content: center;
@@ -415,7 +515,7 @@ const SectionDetail = () => {
         .course-content-actions--examples {
           max-width: 68rem;
           margin-right: auto;
-          margin-left: 0;
+          margin-left: auto;
         }
         .course-back-link {
           display: inline-flex;
@@ -498,6 +598,257 @@ const SectionDetail = () => {
           padding: 0;
           background: transparent;
           border: 0;
+        }
+        .course-paged-learning {
+          width: 100%;
+          max-width: 68rem;
+          margin: 0 auto 1.5rem;
+        }
+        .course-paged-learning-card {
+          margin: 0;
+        }
+        .course-paged-learning .course-learning-layout--single {
+          display: block;
+        }
+        .course-paged-learning .course-learning-layout--patterns .course-learning-pattern {
+          min-height: clamp(15rem, 29vh, 21rem);
+          padding: clamp(1.75rem, 4vw, 3.5rem);
+          grid-template-columns: 3.25rem minmax(0, 1fr);
+          gap: clamp(1rem, 2.25vw, 2rem);
+          align-items: center;
+          background: #ffffff;
+          border: 1px solid #d8e3f1;
+          border-top: 4px solid rgb(65, 118, 230);
+          border-radius: 0.75rem;
+          box-shadow: 0 12px 30px rgba(41, 76, 132, 0.09);
+        }
+        .course-paged-learning .course-learning-index {
+          align-self: center;
+          min-width: 2.75rem;
+          height: 2.75rem;
+          margin: 0;
+          background: #edf3ff;
+          border-color: #aabfe8;
+          border-radius: 0.4rem;
+          color: rgb(65, 118, 230);
+          font-size: 1rem;
+        }
+        .course-paged-learning .course-learning-pattern-text {
+          color: #263b56;
+          font-size: clamp(1.35rem, 2.15vw, 2rem);
+          font-weight: 600;
+          line-height: 1.85;
+        }
+        .course-paged-learning .course-learning-example {
+          min-height: clamp(17rem, 32vh, 23rem);
+          border-color: #d8e3f1;
+          border-radius: 0.75rem;
+          box-shadow: 0 12px 30px rgba(41, 76, 132, 0.09);
+        }
+        .course-paged-learning .course-learning-example-question {
+          grid-template-columns: 3.25rem minmax(0, 1fr);
+          gap: clamp(1rem, 2.25vw, 2rem);
+          padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 4vw, 3.25rem);
+          background: #f4f7fc;
+          border-bottom-color: #d8e3f1;
+          border-left: 5px solid rgb(65, 118, 230);
+        }
+        .course-paged-learning .course-learning-example-index {
+          min-width: 2.75rem;
+          height: 2.75rem;
+          margin: 0;
+          background: #ffffff;
+          border-color: #aabfe8;
+          border-radius: 0.4rem;
+          color: rgb(65, 118, 230);
+          font-size: 1rem;
+        }
+        .course-paged-learning .course-learning-example-prompt,
+        .course-paged-learning .course-learning-example-answer {
+          font-size: clamp(1.25rem, 1.95vw, 1.8rem);
+          line-height: 1.9;
+        }
+        .course-paged-learning .course-learning-example-prompt {
+          color: #263b56;
+          font-weight: 600;
+        }
+        .course-paged-learning .course-learning-example-answer {
+          min-height: 7rem;
+          padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 4vw, 3.25rem);
+          color: #415773;
+        }
+        .course-learning-pager {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 1.25rem;
+          margin-top: 1.75rem;
+        }
+        .course-learning-pager-button {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 3rem;
+          height: 3rem;
+          padding: 0;
+          background: rgb(65, 118, 230);
+          border: 1px solid rgb(65, 118, 230);
+          border-radius: 50%;
+          color: #ffffff;
+          box-shadow: 0 6px 14px rgba(65, 118, 230, 0.22);
+          transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+        }
+        .course-learning-pager-button svg {
+          width: 1.25rem;
+          height: 1.25rem;
+        }
+        .course-learning-pager-button:not(:disabled):hover {
+          background: #2d64cb;
+          border-color: #2d64cb;
+          box-shadow: 0 8px 18px rgba(65, 118, 230, 0.3);
+          transform: translateY(-1px);
+        }
+        .course-learning-pager-button:focus-visible {
+          outline: 3px solid #b7cdf8;
+          outline-offset: 3px;
+        }
+        .course-learning-pager-button:disabled {
+          background: #e3eaf5;
+          border-color: #e3eaf5;
+          color: #97a9c1;
+          box-shadow: none;
+          cursor: not-allowed;
+        }
+        .course-learning-pager-count {
+          min-width: 4.5rem;
+          color: #315ba9;
+          font-size: 1.125rem;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+          text-align: center;
+        }
+        .course-paged-learning--practice .course-practice-card {
+          overflow: hidden;
+          min-height: clamp(22rem, 43vh, 31rem);
+          background: #ffffff;
+          border: 1px solid #d8e3f1;
+          border-top: 4px solid rgb(65, 118, 230);
+          border-radius: 0.75rem;
+          box-shadow: 0 12px 30px rgba(41, 76, 132, 0.09);
+        }
+        .course-practice-card-heading {
+          display: grid;
+          grid-template-columns: 3.25rem minmax(0, 1fr);
+          gap: clamp(1rem, 2.25vw, 2rem);
+          padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1.5rem, 4vw, 3.25rem);
+          background: #f4f7fc;
+          border-bottom: 1px solid #d8e3f1;
+          border-left: 5px solid rgb(65, 118, 230);
+        }
+        .course-practice-index {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-width: 2.75rem;
+          height: 2.75rem;
+          background: #ffffff;
+          border: 1px solid #aabfe8;
+          border-radius: 0.4rem;
+          color: rgb(65, 118, 230);
+          font-size: 1rem;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+        }
+        .course-practice-passage {
+          margin: 0 0 0.75rem;
+          color: #60758f;
+          font-size: 1rem;
+          line-height: 1.8;
+          white-space: pre-wrap;
+        }
+        .course-practice-question {
+          margin: 0;
+          color: #263b56;
+          font-size: clamp(1.2rem, 1.9vw, 1.75rem);
+          font-weight: 600;
+          line-height: 1.8;
+          white-space: pre-wrap;
+        }
+        .course-practice-options {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 0.75rem;
+          margin: 0;
+          padding: clamp(1.25rem, 2.75vw, 2.25rem) clamp(1.5rem, 4vw, 3.25rem);
+          list-style: none;
+        }
+        .course-practice-options li {
+          display: flex;
+          gap: 0.75rem;
+          align-items: flex-start;
+          min-height: 3.25rem;
+          padding: 0.85rem 1rem;
+          background: #f9fbfe;
+          border: 1px solid #dce6f2;
+          border-radius: 0.45rem;
+          color: #405670;
+          font-size: 1rem;
+          line-height: 1.65;
+        }
+        .course-practice-options li span {
+          flex: 0 0 auto;
+          color: rgb(65, 118, 230);
+          font-weight: 700;
+        }
+        .course-practice-actions {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 0.75rem;
+          padding: 0 clamp(1.5rem, 4vw, 3.25rem) 1.5rem;
+        }
+        .course-practice-answer-button {
+          padding: 0.625rem 1rem;
+          background: #ffffff;
+          border: 1px solid #aabfe8;
+          border-radius: 0.4rem;
+          color: rgb(65, 118, 230);
+          font-size: 0.9375rem;
+          font-weight: 700;
+          transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+        }
+        .course-practice-answer-button:hover {
+          background: #edf3ff;
+          border-color: rgb(65, 118, 230);
+        }
+        .course-practice-answer-button:focus-visible {
+          outline: 3px solid #b7cdf8;
+          outline-offset: 3px;
+        }
+        .course-practice-level {
+          color: #60758f;
+          font-size: 0.8125rem;
+          font-weight: 600;
+        }
+        .course-practice-answer {
+          margin: 0 clamp(1.5rem, 4vw, 3.25rem) 1.75rem;
+          padding: 1rem 1.125rem;
+          background: #edf3ff;
+          border: 1px solid #ccdcf7;
+          border-radius: 0.45rem;
+          color: #405670;
+          font-size: 0.9375rem;
+          line-height: 1.75;
+        }
+        .course-practice-answer p {
+          margin: 0;
+        }
+        .course-practice-answer p + p {
+          margin-top: 0.5rem;
+        }
+        .course-practice-answer span {
+          color: #315ba9;
+          font-weight: 700;
         }
         .course-annotated-surface--patterns {
           max-width: 68rem;
@@ -687,7 +1038,7 @@ const SectionDetail = () => {
           color: #526779;
         }
         .course-section-emphasis {
-          color: #276a9d;
+          color: rgb(65, 118, 230);
           font-weight: 600;
         }
         @media (max-width: 640px) {
@@ -709,6 +1060,89 @@ const SectionDetail = () => {
           .course-annotated-surface--examples {
             max-width: none;
             padding: 0;
+          }
+          .course-paged-learning {
+            margin-bottom: 1.25rem;
+          }
+          .course-paged-learning .course-learning-layout--patterns .course-learning-pattern {
+            min-height: 13.5rem;
+            padding: 1.5rem 1.125rem;
+            grid-template-columns: 2.25rem minmax(0, 1fr);
+            gap: 0.8rem;
+            border-top-width: 3px;
+          }
+          .course-paged-learning .course-learning-index,
+          .course-paged-learning .course-learning-example-index {
+            min-width: 2rem;
+            height: 2rem;
+            font-size: 0.8125rem;
+          }
+          .course-paged-learning .course-learning-pattern-text,
+          .course-paged-learning .course-learning-example-prompt,
+          .course-paged-learning .course-learning-example-answer {
+            font-size: 1.125rem;
+            line-height: 1.85;
+          }
+          .course-paged-learning .course-learning-example {
+            min-height: 0;
+          }
+          .course-paged-learning .course-learning-example-question {
+            grid-template-columns: 2.25rem minmax(0, 1fr);
+            gap: 0.8rem;
+            padding: 1.25rem 1.125rem;
+            border-left-width: 4px;
+          }
+          .course-paged-learning .course-learning-example-answer {
+            min-height: 6.25rem;
+            padding: 1.25rem 1.125rem 1.5rem;
+          }
+          .course-paged-learning--practice .course-practice-card {
+            min-height: 0;
+            border-top-width: 3px;
+          }
+          .course-practice-card-heading {
+            grid-template-columns: 2.25rem minmax(0, 1fr);
+            gap: 0.8rem;
+            padding: 1.25rem 1.125rem;
+            border-left-width: 4px;
+          }
+          .course-practice-index {
+            min-width: 2rem;
+            height: 2rem;
+            font-size: 0.8125rem;
+          }
+          .course-practice-passage {
+            margin-bottom: 0.5rem;
+            font-size: 0.875rem;
+          }
+          .course-practice-question {
+            font-size: 1.0625rem;
+            line-height: 1.75;
+          }
+          .course-practice-options {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0.625rem;
+            padding: 1.125rem;
+          }
+          .course-practice-options li {
+            min-height: 0;
+            padding: 0.75rem 0.875rem;
+            font-size: 0.9375rem;
+          }
+          .course-practice-actions {
+            padding: 0 1.125rem 1.125rem;
+          }
+          .course-practice-answer {
+            margin: 0 1.125rem 1.25rem;
+            padding: 0.875rem 1rem;
+          }
+          .course-learning-pager {
+            gap: 1rem;
+            margin-top: 1.25rem;
+          }
+          .course-learning-pager-button {
+            width: 2.75rem;
+            height: 2.75rem;
           }
           .course-reading-content {
             padding: 1.125rem;
